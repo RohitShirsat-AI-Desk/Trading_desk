@@ -34,9 +34,10 @@ def show_table(title, d):
         if q:
             arrow = "▲" if q["chg"] >= 0 else "▼"
             rows.append({"Instrument": n, "Last": f"{q['last']:,.2f}",
-                         "Change": f"{arrow} {q['chg']:+.2f}%"})
+                         "Change": f"{arrow} {q['chg']:+.2f}%",
+                         "As of (IST)": q.get("asof", "")})
         else:
-            rows.append({"Instrument": n, "Last": "n/a", "Change": "n/a"})
+            rows.append({"Instrument": n, "Last": "n/a", "Change": "n/a", "As of (IST)": ""})
     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
 
 
@@ -56,7 +57,7 @@ def dashboard():
     flags = nb.build_flags(india, glob, fii, now.date(), events)
     label, _ = nb.caution_level(flags)
 
-    st.caption(f"Updated {now:%A %d %b %Y, %H:%M:%S} IST (auto-refreshes every 5 min)")
+    st.caption(f"Page refreshed {now:%A %d %b %Y, %H:%M:%S} IST (every 5 min). NSE hours: 9:15-15:30 IST, Mon-Fri. Yahoo prices can lag ~15 min; each row shows its own data time under As of.")
     banner = {"NORMAL": st.success, "MODERATE CAUTION": st.warning, "HIGH CAUTION": st.error}[label]
     banner(f"Overall: {label}")
 
@@ -135,7 +136,7 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Build v3 - dashboard.py (no pandas styling)")
+st.caption("Build v4 - dashboard.py (intraday prices + as-of times)")
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()

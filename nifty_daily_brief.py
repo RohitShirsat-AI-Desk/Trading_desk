@@ -84,13 +84,26 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
 
 # ----------------------------- DATA --------------------------------------
 def quote(symbol: str):
-    """Last close and % change vs previous close."""
+    """Latest price and % change vs previous close, plus an 'as of' time (IST)."""
     try:
-        s = yf.Ticker(symbol).history(period="10d")["Close"].dropna()
-        if len(s) < 2:
-            return None
-        last, prev = float(s.iloc[-1]), float(s.iloc[-2])
-        return {"last": last, "chg": (last / prev - 1) * 100}
+        t = yf.Ticker(symbol)
+        daily = t.history(period="10d", interval="1d")["Close"].dropna()
+        try:
+            intra = t.history(period="5d", interval="5m")["Close"].dropna()
+        except Exception:
+            intra = None
+        if intra is not None and len(intra):
+            ts = intra.index[-1]
+            prior = daily[[d.date() < ts.date() for d in daily.index]]
+            if len(prior):
+                last, prev = float(intra.iloc[-1]), float(prior.iloc[-1])
+                return {"last": last, "chg": (last / prev - 1) * 100,
+                        "asof": ts.tz_convert(IST).strftime("%d %b %H:%M")}
+        if len(daily) >= 2:  # fallback: daily closes only
+            last, prev = float(daily.iloc[-1]), float(daily.iloc[-2])
+            return {"last": last, "chg": (last / prev - 1) * 100,
+                    "asof": daily.index[-1].strftime("%d %b") + " (close)"}
+        return None
     except Exception:
         return None
 
