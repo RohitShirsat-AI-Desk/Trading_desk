@@ -4,6 +4,7 @@ Two backends with the same methods:
   * SQLiteStore   - local file trading.db (fine on your own computer; WIPED on Streamlit Cloud reboots)
 Every row carries a user_id. It is fixed to "me" for now. When you add sign-up for friends,
 pass the logged-in user's id instead and the rest of the code does not change."""
+import base64
 import json
 import sqlite3
 
@@ -117,16 +118,44 @@ class SQLiteStore:
                   (USER, key, json.dumps(value)))
 
 
+def _key_problem(key):
+    """Return a plain-English message if the key can't be the right kind, else None."""
+    if not key:
+        return "SUPABASE_SERVICE_KEY is empty in Secrets."
+    if key.startswith("sb_publishable_"):
+        return ("SUPABASE_SERVICE_KEY holds the PUBLISHABLE key. Use the secret key "
+                "(starts with sb_secret_) from Project Settings > API Keys.")
+    if key.startswith("eyJ"):
+        try:
+            part = key.split(".")[1]
+            role = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("role")
+            if role == "anon":
+                return ("SUPABASE_SERVICE_KEY holds the public 'anon' key. Use the service_role "
+                        "key, or better, a secret key (sb_secret_...).")
+        except Exception:
+            pass
+    elif not key.startswith("sb_secret_"):
+        return "SUPABASE_SERVICE_KEY doesn't look like a Supabase secret key (sb_secret_... or eyJ...)."
+    return None
+
+
 class SupabaseStore:
     name = "Supabase (cloud database)"
     ephemeral_on_cloud = False
 
     def __init__(self, url, service_key):
-        self.base = url.rstrip("/") + "/rest/v1/"
-        self.h = {"apikey": service_key, "Authorization": f"Bearer {service_key}",
-                  "Content-Type": "application/json"}
+        key = (service_key or "").strip()
+        self.base = url.strip().rstrip("/") + "/rest/v1/"
+        self.key_problem = _key_problem(key)
+        self.h = {"apikey": key, "Content-Type": "application/json"}
+        # Legacy JWT keys (eyJ...) go in both headers. New sb_secret_ keys are NOT JWTs and
+        # must be sent in the apikey header only, or Supabase treats the request as 'anon'.
+        if key.startswith("eyJ"):
+            self.h["Authorization"] = f"Bearer {key}"
 
     def _req(self, method, table, params=None, body=None, prefer=None):
+        if self.key_problem:
+            raise RuntimeError(self.key_problem)
         h = dict(self.h)
         if prefer:
             h["Prefer"] = prefer
