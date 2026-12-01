@@ -1,12 +1,15 @@
 """Live Nifty pre-trade dashboard (Streamlit). Reuses logic from nifty_daily_brief.py.
-Run locally:  streamlit run app.py
+Run locally:  streamlit run dashboard.py
 Not financial advice. Data is from free public sources and may be delayed."""
 import datetime as dt
+import os
 
 import pandas as pd
 import streamlit as st
 
 import nifty_daily_brief as nb
+import desk_ui as ui
+import storage
 
 st.set_page_config(page_title="Nifty Pre-Trade Dashboard", page_icon="📈", layout="wide")
 
@@ -14,7 +17,7 @@ st.set_page_config(page_title="Nifty Pre-Trade Dashboard", page_icon="📈", lay
 @st.cache_data(ttl=120)
 def get_market():
     return (nb.quotes(nb.INDIA), nb.quotes(nb.GLOBAL),
-            nb.quotes(nb.HEAVYWEIGHTS), nb.nifty_technicals())
+            nb.quotes(nb.HEAVYWEIGHTS), nb.nifty_technicals(), "Yahoo Finance")
 
 
 @st.cache_data(ttl=600)
@@ -25,6 +28,49 @@ def get_fii():
 @st.cache_data(ttl=600)
 def get_news():
     return nb.fetch_news()
+
+
+def secret(name):
+    """Read from Streamlit secrets (cloud) or environment variables (local)."""
+    try:
+        v = st.secrets.get(name)
+    except Exception:
+        v = None
+    return v or os.getenv(name)
+
+
+def gate():
+    """Optional password gate for private deployments."""
+    pw = secret("APP_PASSWORD")
+    if not pw or st.session_state.get("authed"):
+        return
+    entered = st.text_input("Password", type="password")
+    if entered and entered == pw:
+        st.session_state["authed"] = True
+        st.rerun()
+    elif entered:
+        st.error("Wrong password")
+    st.stop()
+
+
+@st.cache_resource
+def get_store():
+    return storage.make_store(secret("SUPABASE_URL"), secret("SUPABASE_SERVICE_KEY"))
+
+
+def trade_context():
+    """Snapshot of market conditions, saved with each trade for later analysis."""
+    india, glob, heavy, tech, source = get_market()
+    fii, events, now = get_fii(), nb.load_events(), dt.datetime.now(nb.IST)
+    flags = nb.build_flags(india, glob, fii, now.date(), events)
+    vix, nifty = india.get("India VIX"), india.get("Nifty 50")
+    fii_net = next((v["net"] for k, v in (fii or {}).items()
+                    if "FII" in k.upper() or "FPI" in k.upper()), None)
+    return {"caution": nb.caution_level(flags)[0],
+            "vix": round(vix["last"], 2) if vix else None,
+            "nifty": round(nifty["last"], 2) if nifty else None,
+            "fii_net": fii_net, "event": events.get(now.date().isoformat()),
+            "source": source, "captured_at": now.isoformat(timespec="minutes")}
 
 
 def show_table(title, d):
@@ -52,12 +98,13 @@ def metric(col, label, q, inverse=False):
 @st.fragment(run_every="5m")  # auto-refresh every 5 minutes
 def dashboard():
     now = dt.datetime.now(nb.IST)
-    india, glob, heavy, tech = get_market()
+    india, glob, heavy, tech, source = get_market()
     fii, news, events = get_fii(), get_news(), nb.load_events()
     flags = nb.build_flags(india, glob, fii, now.date(), events)
     label, _ = nb.caution_level(flags)
 
-    st.caption(f"Page refreshed {now:%A %d %b %Y, %H:%M:%S} IST (every 5 min). NSE hours: 9:15-15:30 IST, Mon-Fri. Yahoo prices can lag ~15 min; each row shows its own data time under As of.")
+    st.caption(f"Page refreshed {now:%A %d %b %Y, %H:%M:%S} IST (every 5 min). NSE hours: 9:15-15:30 IST, Mon-Fri. Each row shows its own data time under As of.")
+    st.caption(f"Data source: {source}")
     banner = {"NORMAL": st.success, "MODERATE CAUTION": st.warning, "HIGH CAUTION": st.error}[label]
     banner(f"Overall: {label}")
 
@@ -74,7 +121,7 @@ def dashboard():
     for lvl, text in flags:
         st.markdown(f"{icon[lvl]} {text}")
 
-    t1, t2, t3, t4 = st.tabs(["Markets", "Nifty levels", "News", "Checklist"])
+    t1, t2, t3 = st.tabs(["Markets", "Nifty levels", "News"])
 
     with t1:
         c1, c2 = st.columns(2)
@@ -115,31 +162,26 @@ def dashboard():
                 st.markdown(f"- [{n['title'].replace('[', '(').replace(']', ')')}]({n['link']}) "
                             f"*({n['source']})*")
 
-    with t4:
-        st.caption("Ticks reset if you reload the page.")
-        st.subheader("Pre-trade")
-        for i, item in enumerate(nb.MANUAL_PRETRADE):
-            st.checkbox(item, key=f"pre{i}")
-        st.subheader("Post-market")
-        for i, item in enumerate(nb.MANUAL_POST):
-            st.checkbox(item, key=f"post{i}")
-        st.info("Go / No-Go: if you can't tick setup, stop-loss, position size and event risk, skip the trade.")
-
-        ups = sorted((d, e) for d, e in events.items()
-                     if now.date() <= dt.date.fromisoformat(d) <= now.date() + dt.timedelta(days=7))
-        st.subheader("Events in the next 7 days")
-        if ups:
-            for d, e in ups:
-                st.markdown(f"- **{d}**: {e}")
-        else:
-            st.write("None listed. Add dates to events.json.")
-
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Build v4 - dashboard.py (intraday prices + as-of times)")
+st.caption("Market dashboard, trade log, journal, and tools")
+gate()
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
-dashboard()
-st.caption("Automated summary from public data (Yahoo Finance, NSE, RSS). May be delayed or "
-           "inaccurate. Not financial advice.")
+store = get_store()
+ui.apply_thresholds(store)
+tab_mkt, tab_chart, tab_log, tab_jr, tab_tools = st.tabs(
+    ["📊 Market", "📈 Chart", "📝 Trade log", "📓 Journal", "🧰 Tools"])
+with tab_mkt:
+    dashboard()
+with tab_chart:
+    ui.render_chart(get_market()[3])
+with tab_log:
+    ui.render_trade_log(store, trade_context)
+with tab_jr:
+    ui.render_journal(store, nb.load_events())
+with tab_tools:
+    ui.render_tools(store)
+st.caption("Automated summary from Yahoo Finance / NSE / RSS. May be delayed or "
+           "inaccurate. For your personal use only. Not financial advice.")

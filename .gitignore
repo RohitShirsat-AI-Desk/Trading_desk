@@ -1,0 +1,7 @@
+.streamlit/secrets.toml
+trading.db
+reports/
+__pycache__/
+*.py[cod]
+.venv/
+venv/

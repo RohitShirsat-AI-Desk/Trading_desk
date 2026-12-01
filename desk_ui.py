@@ -1,0 +1,293 @@
+"""Interactive screens: chart, trade log + analytics, daily journal, tools."""
+import datetime as dt
+import math
+import os
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+import yfinance as yf
+
+import journal_logic as jl
+import nifty_daily_brief as nb
+
+SETUPS = ["Breakout", "Pullback", "Reversal", "Range fade", "Gap play", "News / event", "Other"]
+MISTAKES = ["None", "FOMO", "Moved stop", "Oversized", "Revenge trade", "Early exit",
+            "No setup", "Ignored event risk"]
+THR_KEYS = ["VIX_ELEVATED", "VIX_HIGH", "DXY_MOVE", "CRUDE_MOVE", "INR_MOVE", "US10Y_MOVE"]
+THR_DEFAULTS = {k: getattr(nb, k) for k in THR_KEYS}
+TIMEFRAMES = {"5 min (5 days)": ("5d", "5m"), "15 min (1 month)": ("1mo", "15m"),
+              "1 hour (3 months)": ("3mo", "1h"), "Daily (1 year)": ("1y", "1d"),
+              "Daily (3 years)": ("3y", "1d")}
+CHART_SYMBOLS = {"Nifty 50": "^NSEI", "Bank Nifty": "^NSEBANK", "India VIX": "^INDIAVIX"}
+
+
+def today():
+    return dt.datetime.now(nb.IST).date()
+
+
+# ------------------------------ settings ----------------------------------
+def apply_thresholds(store):
+    """Load saved alert thresholds once per session and apply them to the flag logic."""
+    if "thr" not in st.session_state:
+        try:
+            saved = store.setting_get("thresholds", {}) or {}
+        except Exception:
+            saved = {}
+        st.session_state["thr"] = {k: saved.get(k, THR_DEFAULTS[k]) for k in THR_KEYS}
+    for k, v in st.session_state["thr"].items():
+        setattr(nb, k, v)
+
+
+# -------------------------------- chart -----------------------------------
+@st.cache_data(ttl=120)
+def history(symbol, period, interval):
+    return yf.Ticker(symbol).history(period=period, interval=interval).dropna(subset=["Close"])
+
+
+def render_chart(tech):
+    c1, c2, c3 = st.columns([2, 2, 3])
+    name = c1.selectbox("Instrument", list(CHART_SYMBOLS))
+    tf = c2.selectbox("Timeframe", list(TIMEFRAMES), index=3)
+    show_ma = c3.checkbox("20 / 50 moving averages", True)
+    show_piv = c3.checkbox("Pivot levels (S2, S1, P, R1, R2)", True) and name == "Nifty 50"
+    period, interval = TIMEFRAMES[tf]
+    try:
+        h = history(CHART_SYMBOLS[name], period, interval)
+    except Exception as e:
+        st.error(f"Could not load chart data: {e}")
+        return
+    if h.empty:
+        st.info("No data for this selection right now (market closed or feed unavailable).")
+        return
+    fig = go.Figure(go.Candlestick(x=h.index, open=h["Open"], high=h["High"], low=h["Low"],
+                                   close=h["Close"], name=name))
+    if show_ma:
+        for n, col in ((20, "#e67e22"), (50, "#2980b9")):
+            fig.add_trace(go.Scatter(x=h.index, y=h["Close"].rolling(n).mean(),
+                                     name=f"MA{n}", line=dict(width=1.2, color=col)))
+    if show_piv and tech:
+        for k in ("S2", "S1", "pivot", "R1", "R2"):
+            fig.add_hline(y=tech[k], line_dash="dot", line_width=1,
+                          annotation_text=f"{k} {tech[k]:,.0f}", annotation_position="right")
+    breaks = [dict(bounds=["sat", "mon"])]
+    if interval != "1d":
+        breaks.append(dict(bounds=[15.5, 9.25], pattern="hour"))
+    fig.update_xaxes(rangebreaks=breaks, rangeslider_visible=False)
+    fig.update_layout(height=560, margin=dict(l=10, r=60, t=30, b=10), legend=dict(orientation="h"))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption("Chart data from Yahoo Finance (can lag ~15 min). Moving averages are of the bars shown.")
+
+
+# ------------------------------- trade log --------------------------------
+def render_trade_log(store, get_context):
+    if getattr(store, "ephemeral_on_cloud", False) and os.path.exists("/mount/src"):
+        st.error("Trades are being saved to a temporary file that is WIPED when the app reboots. "
+                 "Add your Supabase details in Secrets (see setup notes) before logging real trades.")
+
+    with st.expander("➕ Log a trade"):
+        with st.form("add_trade", clear_on_submit=True):
+            a, b, c = st.columns(3)
+            d = a.date_input("Date", today())
+            inst = b.text_input("Instrument", "NIFTY")
+            direction = c.selectbox("Direction", ["Long", "Short"])
+            q, e, s_, t = st.columns(4)
+            qty = q.number_input("Quantity", min_value=1, value=1, step=1)
+            entry = e.number_input("Entry price", min_value=0.0, format="%.2f")
+            stop = s_.number_input("Stop loss", min_value=0.0, format="%.2f")
+            target = t.number_input("Target", min_value=0.0, format="%.2f")
+            closed = st.checkbox("Trade is already closed")
+            exit_px = st.number_input("Exit price (only if closed)", min_value=0.0, format="%.2f")
+            m1, m2 = st.columns(2)
+            setup = m1.selectbox("Setup", SETUPS)
+            mistake = m2.selectbox("Mistake (be honest)", MISTAKES)
+            notes = st.text_area("Notes: why you took it, how you felt")
+            if st.form_submit_button("Save trade"):
+                if entry <= 0:
+                    st.error("Enter the entry price.")
+                elif stop > 0 and ((direction == "Long" and stop >= entry) or
+                                   (direction == "Short" and stop <= entry)):
+                    st.error("Stop loss is on the wrong side of the entry for this direction.")
+                elif closed and exit_px <= 0:
+                    st.error("Enter the exit price, or untick 'already closed'.")
+                else:
+                    try:
+                        store.trade_add({
+                            "date": d.isoformat(), "instrument": inst.strip().upper() or "NIFTY",
+                            "direction": direction, "qty": qty, "entry": entry,
+                            "stop": stop or None, "target": target or None,
+                            "exit": exit_px if closed else None, "setup": setup,
+                            "mistake": mistake, "notes": notes, "context": get_context()})
+                        st.success("Saved, with today's market context attached.")
+                    except Exception as ex:
+                        st.error(f"Could not save: {ex}")
+
+    try:
+        df = jl.enrich(store.trades_list())
+    except Exception as ex:
+        st.error(f"Could not load trades: {ex}")
+        return
+    if df.empty:
+        st.info("No trades yet. Log your first one above.")
+        return
+
+    for _, r in df[df["status"] == "Open"].iterrows():
+        with st.expander(f"Open: {r.instrument} {r.direction} x{r.qty:g} @ {r.entry:g} ({r.date:%d %b})"):
+            with st.form(f"close_{int(r.id)}"):
+                px = st.number_input("Exit price", min_value=0.0, format="%.2f", key=f"px_{int(r.id)}")
+                if st.form_submit_button("Close trade") and px > 0:
+                    store.trade_update(int(r.id), {"exit": px})
+                    st.rerun()
+
+    stt = jl.stats(df)
+    st.subheader("Performance")
+    if stt:
+        m = st.columns(5)
+        m[0].metric("Closed trades", stt["trades"])
+        m[1].metric("Win rate", f"{stt['win_rate']:.0f}%")
+        m[2].metric("Total P&L", f"{stt['total_pnl']:,.0f}")
+        m[3].metric("Avg R", f"{stt['avg_r']:.2f}" if pd.notna(stt["avg_r"]) else "n/a")
+        m[4].metric("Profit factor", f"{stt['profit_factor']:.2f}" if stt["profit_factor"] else "n/a")
+        m = st.columns(4)
+        m[0].metric("Avg win", f"{stt['avg_win']:,.0f}")
+        m[1].metric("Avg loss", f"{stt['avg_loss']:,.0f}")
+        m[2].metric("Expectancy / trade", f"{stt['expectancy']:,.0f}")
+        m[3].metric("Max drawdown", f"{stt['max_drawdown']:,.0f}")
+        st.line_chart(jl.equity_curve(df))
+        st.caption("P&L excludes brokerage, taxes and charges. Small samples (under ~30 trades) "
+                   "tell you little; treat the breakdowns below as clues, not conclusions.")
+        g1, g2 = st.columns(2)
+        for col, label, target in (("setup", "By setup", g1), ("mistake", "By mistake", g2),
+                                   ("caution", "By market caution level", g1),
+                                   ("weekday", "By weekday", g2)):
+            with target:
+                st.markdown(f"**{label}**")
+                st.dataframe(jl.group_table(df, col), use_container_width=True)
+    else:
+        st.info("Close a trade to see performance stats.")
+
+    st.subheader("All trades")
+    show = df[["id", "date", "instrument", "direction", "qty", "entry", "stop", "exit",
+               "pnl", "r", "setup", "mistake", "caution", "status", "notes"]].copy()
+    show["date"] = show["date"].dt.strftime("%Y-%m-%d")
+    st.dataframe(show.round(2), hide_index=True, use_container_width=True)
+    st.download_button("⬇️ Download CSV", show.to_csv(index=False), "trades.csv", "text/csv")
+    with st.expander("🗑️ Delete a trade"):
+        did = st.selectbox("Trade id", show["id"].astype(int).tolist())
+        if st.button("Delete this trade permanently"):
+            store.trade_delete(int(did))
+            st.rerun()
+
+
+# -------------------------------- journal ---------------------------------
+def render_journal(store, events):
+    d = st.date_input("Journal date", today(), key="jdate")
+    iso = d.isoformat()
+    try:
+        saved = store.journal_get(iso)
+    except Exception as ex:
+        st.error(f"Could not load journal: {ex}")
+        saved = {}
+    ticks = saved.get("checklist", {}) or {}
+
+    ups = sorted((k, v) for k, v in events.items()
+                 if d <= dt.date.fromisoformat(k) <= d + dt.timedelta(days=7))
+    if ups:
+        st.markdown("**Events in the next 7 days:** " + "; ".join(f"{k}: {v}" for k, v in ups))
+
+    with st.form(f"journal_{iso}"):
+        st.markdown("**Pre-trade checklist**")
+        new_ticks = {}
+        for i, item in enumerate(nb.MANUAL_PRETRADE):
+            new_ticks[f"pre{i}"] = st.checkbox(item, value=bool(ticks.get(f"pre{i}")), key=f"c_{iso}_pre{i}")
+        plan = st.text_area("Morning plan: levels, bias, what you will and won't trade",
+                            value=saved.get("plan") or "", key=f"p_{iso}")
+        st.markdown("**Post-market**")
+        for i, item in enumerate(nb.MANUAL_POST):
+            new_ticks[f"post{i}"] = st.checkbox(item, value=bool(ticks.get(f"post{i}")), key=f"c_{iso}_post{i}")
+        review = st.text_area("Evening review: what went well, mistakes, lesson for tomorrow",
+                              value=saved.get("review") or "", key=f"r_{iso}")
+        if st.form_submit_button("Save day"):
+            try:
+                store.journal_save(iso, plan, review, new_ticks)
+                st.success("Saved.")
+            except Exception as ex:
+                st.error(f"Could not save: {ex}")
+
+
+# --------------------------------- tools ----------------------------------
+@st.cache_data(ttl=120)
+def watch_quotes(symbols):
+    return {s: nb.quote(s + ".NS") for s in symbols}
+
+
+def render_tools(store):
+    st.subheader("Position size calculator")
+    a, b, c = st.columns(3)
+    capital = a.number_input("Capital", min_value=0.0, value=500000.0, step=10000.0)
+    risk_pct = b.number_input("Risk per trade (%)", min_value=0.1, max_value=10.0, value=1.0, step=0.1)
+    lot = c.number_input("Lot size (1 for stocks)", min_value=1, value=1, step=1)
+    d, e, f = st.columns(3)
+    entry = d.number_input("Entry", min_value=0.0, format="%.2f", key="rc_entry")
+    stop = e.number_input("Stop loss", min_value=0.0, format="%.2f", key="rc_stop")
+    target = f.number_input("Target (optional)", min_value=0.0, format="%.2f", key="rc_target")
+    if entry > 0 and stop > 0 and entry != stop:
+        risk_amt = capital * risk_pct / 100
+        per_unit = abs(entry - stop)
+        qty = int(math.floor(risk_amt / per_unit / lot) * lot)
+        m = st.columns(4)
+        m[0].metric("Risk amount", f"{risk_amt:,.0f}")
+        m[1].metric("Quantity", f"{qty:,}")
+        m[2].metric("Position value", f"{qty * entry:,.0f}")
+        if target > 0:
+            m[3].metric("Reward : Risk", f"{abs(target - entry) / per_unit:.2f}")
+        if qty == 0:
+            st.warning("Risk budget is smaller than one lot at this stop distance.")
+        elif qty * entry > capital:
+            st.warning("Position value exceeds your capital, so this needs leverage or margin.")
+
+    st.divider()
+    st.subheader("Watchlist (NSE symbols)")
+    if "watchlist" not in st.session_state:
+        try:
+            st.session_state["watchlist"] = store.setting_get("watchlist", ["SBIN", "AXISBANK"]) or []
+        except Exception:
+            st.session_state["watchlist"] = []
+    txt = st.text_input("Comma-separated symbols, e.g. SBIN, AXISBANK, MARUTI",
+                        ", ".join(st.session_state["watchlist"]))
+    if st.button("Save watchlist"):
+        syms = [s.strip().upper() for s in txt.split(",") if s.strip()][:25]
+        st.session_state["watchlist"] = syms
+        try:
+            store.setting_set("watchlist", syms)
+        except Exception as ex:
+            st.error(f"Could not save: {ex}")
+    if st.session_state["watchlist"]:
+        qs = watch_quotes(tuple(st.session_state["watchlist"]))
+        rows = []
+        for s, q in qs.items():
+            rows.append({"Symbol": s, "Last": f"{q['last']:,.2f}" if q else "n/a",
+                         "Change": f"{'▲' if q['chg'] >= 0 else '▼'} {q['chg']:+.2f}%" if q else "n/a",
+                         "As of (IST)": q.get("asof", "") if q else ""})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+        st.caption("Watchlist prices come from Yahoo Finance.")
+
+    st.divider()
+    st.subheader("Caution-flag thresholds")
+    thr = dict(st.session_state["thr"])
+    x, y = st.columns(2)
+    thr["VIX_ELEVATED"] = x.slider("India VIX: elevated at", 10.0, 30.0, float(thr["VIX_ELEVATED"]), 0.5)
+    thr["VIX_HIGH"] = y.slider("India VIX: high at", 12.0, 40.0, float(thr["VIX_HIGH"]), 0.5)
+    x, y = st.columns(2)
+    thr["DXY_MOVE"] = x.slider("Dollar index move (%) that warns", 0.1, 2.0, float(thr["DXY_MOVE"]), 0.1)
+    thr["CRUDE_MOVE"] = y.slider("Brent crude move (%) that warns", 0.5, 6.0, float(thr["CRUDE_MOVE"]), 0.5)
+    x, y = st.columns(2)
+    thr["INR_MOVE"] = x.slider("USD/INR move (%) that warns", 0.1, 2.0, float(thr["INR_MOVE"]), 0.1)
+    thr["US10Y_MOVE"] = y.slider("US 10Y yield move (%) that warns", 0.5, 6.0, float(thr["US10Y_MOVE"]), 0.5)
+    if st.button("Save thresholds"):
+        st.session_state["thr"] = thr
+        try:
+            store.setting_set("thresholds", thr)
+            st.success("Saved. The Market tab uses these on its next refresh.")
+        except Exception as ex:
+            st.error(f"Could not save: {ex}")
