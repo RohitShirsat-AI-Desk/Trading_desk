@@ -135,6 +135,7 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
+st.caption("Build v3 (no pandas styling)")
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
