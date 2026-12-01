@@ -42,7 +42,8 @@ def color(v):
 def show_table(title, d):
     st.subheader(title)
     styler = to_df(d).style.format({"Last": "{:,.2f}", "Change %": "{:+.2f}%"}, na_rep="n/a")
-    styler = getattr(styler, "map", styler.applymap)(color, subset=["Change %"])
+    apply_fn = styler.map if hasattr(styler, "map") else styler.applymap
+    styler = apply_fn(color, subset=["Change %"])
     st.dataframe(styler, hide_index=True, use_container_width=True)
 
 
