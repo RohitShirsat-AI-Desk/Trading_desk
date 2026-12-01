@@ -1,0 +1,6 @@
+yfinance
+feedparser
+requests
+pandas
+tzdata
+streamlit
