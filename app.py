@@ -27,24 +27,17 @@ def get_news():
     return nb.fetch_news()
 
 
-def to_df(d):
-    return pd.DataFrame([{"Instrument": n,
-                          "Last": q["last"] if q else None,
-                          "Change %": q["chg"] if q else None} for n, q in d.items()])
-
-
-def color(v):
-    if pd.isna(v):
-        return ""
-    return "color: #27ae60" if v >= 0 else "color: #c0392b"
-
-
 def show_table(title, d):
     st.subheader(title)
-    styler = to_df(d).style.format({"Last": "{:,.2f}", "Change %": "{:+.2f}%"}, na_rep="n/a")
-    apply_fn = styler.map if hasattr(styler, "map") else styler.applymap
-    styler = apply_fn(color, subset=["Change %"])
-    st.dataframe(styler, hide_index=True, use_container_width=True)
+    rows = []
+    for n, q in d.items():
+        if q:
+            arrow = "▲" if q["chg"] >= 0 else "▼"
+            rows.append({"Instrument": n, "Last": f"{q['last']:,.2f}",
+                         "Change": f"{arrow} {q['chg']:+.2f}%"})
+        else:
+            rows.append({"Instrument": n, "Last": "n/a", "Change": "n/a"})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
 
 
 def metric(col, label, q, inverse=False):
