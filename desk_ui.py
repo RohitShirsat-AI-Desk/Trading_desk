@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
+import insights as ins
 import journal_logic as jl
 import nifty_daily_brief as nb
 
@@ -291,3 +292,43 @@ def render_tools(store):
             st.success("Saved. The Market tab uses these on its next refresh.")
         except Exception as ex:
             st.error(f"Could not save: {ex}")
+
+
+# ------------------------------- insights ---------------------------------
+def render_insights(store):
+    try:
+        df = jl.enrich(store.trades_list())
+    except Exception as ex:
+        st.error(f"Could not load trades: {ex}")
+        return
+    if df.empty:
+        st.info("Log some trades first. The analysis runs automatically on your trade log.")
+        return
+    scope = st.radio("Analyse", ["All time", "Last 90 days", "Last 30 days", "Last 20 trades"],
+                     horizontal=True)
+    d = df
+    if scope == "Last 90 days":
+        d = df[df["date"] >= pd.Timestamp(today()) - pd.Timedelta(days=90)]
+    elif scope == "Last 30 days":
+        d = df[df["date"] >= pd.Timestamp(today()) - pd.Timedelta(days=30)]
+    elif scope == "Last 20 trades":
+        d = df.sort_values(["date", "id"]).tail(20)
+    res = ins.analyze(d)
+    if not res["n"] and not res["findings"]:
+        st.info("No trades in this range.")
+        return
+    st.caption(f"{res['n']} closed trades analysed. Confidence in the patterns: **{res['confidence']}**. "
+               "Below ~30 trades, treat findings as hints.")
+    if res["focus"]:
+        st.success(f"**🎯 Focus for your next 20 trades: {res['focus']['title']}**\n\n"
+                   f"{res['focus']['rule']}\n\n*Why: {res['focus']['why']}*")
+    icons = {"alert": "🔴", "warn": "🟠", "good": "🟢", "info": "🔵"}
+    for finding in res["findings"]:
+        with st.expander(f"{icons[finding['level']]} {finding['title']}",
+                         expanded=finding["level"] == "alert"):
+            st.write(finding["detail"])
+            if finding["table"] is not None and len(finding["table"]):
+                st.dataframe(finding["table"], use_container_width=True)
+    st.download_button("⬇️ Download review (Markdown)", ins.to_markdown(res), "trading_review.md",
+                       "text/markdown")
+    st.caption("Rule-based review of your own log. Small samples mislead. Not financial advice.")

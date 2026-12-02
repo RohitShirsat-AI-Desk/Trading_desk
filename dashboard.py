@@ -14,7 +14,7 @@ import storage
 st.set_page_config(page_title="Nifty Pre-Trade Dashboard", page_icon="📈", layout="wide")
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=300)
 def get_market():
     return (nb.quotes(nb.INDIA), nb.quotes(nb.GLOBAL),
             nb.quotes(nb.HEAVYWEIGHTS), nb.nifty_technicals(), "Yahoo Finance")
@@ -164,21 +164,23 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Market dashboard, trade log, journal, and tools")
+st.caption("Build v8 - dashboard.py (auto insights)")
 gate()
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
 store = get_store()
 ui.apply_thresholds(store)
-tab_mkt, tab_chart, tab_log, tab_jr, tab_tools = st.tabs(
-    ["📊 Market", "📈 Chart", "📝 Trade log", "📓 Journal", "🧰 Tools"])
+tab_mkt, tab_chart, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
+    ["📊 Market", "📈 Chart", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
 with tab_mkt:
     dashboard()
 with tab_chart:
     ui.render_chart(get_market()[3])
 with tab_log:
     ui.render_trade_log(store, trade_context)
+with tab_ins:
+    ui.render_insights(store)
 with tab_jr:
     ui.render_journal(store, nb.load_events())
 with tab_tools:
