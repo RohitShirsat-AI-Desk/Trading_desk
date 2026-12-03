@@ -39,6 +39,6 @@ For persistent cloud storage:
 4. Deploy this repository to Streamlit Community Cloud and set the app's main
    file to `dashboard.py`.
 
-Optional credentials may also be provided as environment variables for local
-development. Market feeds can be delayed or unavailable; confirm all data
-independently. This application is not financial advice.
+Optional Supabase credentials may also be provided as environment variables
+for local development. Market feeds can be delayed or unavailable; confirm all
+data independently. This application is not financial advice.

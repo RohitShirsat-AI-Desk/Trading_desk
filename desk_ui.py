@@ -6,7 +6,6 @@ import os
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import yfinance as yf
 
 import insights as ins
 import journal_logic as jl
@@ -41,9 +40,9 @@ def apply_thresholds(store):
 
 
 # -------------------------------- chart -----------------------------------
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=300, show_spinner="Loading chart...")
 def history(symbol, period, interval):
-    return yf.Ticker(symbol).history(period=period, interval=interval).dropna(subset=["Close"])
+    return nb.yahoo_history(symbol, period, interval)  # (df, is_stale)
 
 
 def render_chart(tech):
@@ -51,13 +50,22 @@ def render_chart(tech):
     name = c1.selectbox("Instrument", list(CHART_SYMBOLS))
     tf = c2.selectbox("Timeframe", list(TIMEFRAMES), index=3)
     show_ma = c3.checkbox("20 / 50 moving averages", True)
-    show_piv = c3.checkbox("Pivot levels (S2, S1, P, R1, R2)", True) and name == "Nifty 50"
+    is_nifty = name == "Nifty 50"
+    show_piv = c3.checkbox("Pivot levels", True) and is_nifty
+    method, ptf, ptf_label = "Classic", "day", "Daily"
+    if show_piv:
+        p1, p2 = st.columns(2)
+        method = p1.selectbox("Pivot method", nb.PIVOT_METHODS)
+        ptf_label = p2.selectbox("Pivot period", ["Daily", "Weekly", "Monthly"])
+        ptf = {"Daily": "day", "Weekly": "week", "Monthly": "month"}[ptf_label]
     period, interval = TIMEFRAMES[tf]
     try:
-        h = history(CHART_SYMBOLS[name], period, interval)
+        h, stale = history(CHART_SYMBOLS[name], period, interval)
     except Exception as e:
         st.error(f"Could not load chart data: {e}")
         return
+    if stale:
+        st.info("Showing the last chart that loaded; Yahoo is rate-limiting right now.")
     if h.empty:
         st.info("No data for this selection right now (market closed or feed unavailable).")
         return
@@ -67,17 +75,26 @@ def render_chart(tech):
         for n, col in ((20, "#e67e22"), (50, "#2980b9")):
             fig.add_trace(go.Scatter(x=h.index, y=h["Close"].rolling(n).mean(),
                                      name=f"MA{n}", line=dict(width=1.2, color=col)))
-    if show_piv and tech:
-        for k in ("S2", "S1", "pivot", "R1", "R2"):
-            fig.add_hline(y=tech[k], line_dash="dot", line_width=1,
-                          annotation_text=f"{k} {tech[k]:,.0f}", annotation_position="right")
+    if show_piv:
+        ohlc = (tech or {}).get("ohlc", {}).get(ptf)
+        if ohlc:
+            for k, v in nb.pivot_levels(*ohlc, method).items():
+                fig.add_hline(y=v, line_dash="dot", line_width=1,
+                              line_color="#4C8DFF" if k == "Pivot" else "#98A2B3",
+                              annotation_text=f"{k} {v:,.0f}", annotation_position="right")
+        else:
+            st.info(f"Not enough history to compute {ptf_label.lower()} pivots yet.")
     breaks = [dict(bounds=["sat", "mon"])]
     if interval != "1d":
         breaks.append(dict(bounds=[15.5, 9.25], pattern="hour"))
     fig.update_xaxes(rangebreaks=breaks, rangeslider_visible=False)
     fig.update_layout(height=560, margin=dict(l=10, r=60, t=30, b=10), legend=dict(orientation="h"))
     st.plotly_chart(fig, use_container_width=True)
-    st.caption("Chart data from Yahoo Finance (can lag ~15 min). Moving averages are of the bars shown.")
+    st.caption("Chart data: Yahoo Finance (can lag ~15 min). Moving averages are of the bars shown.")
+    if show_piv and (tech or {}).get("ohlc", {}).get(ptf):
+        H, L, C = tech["ohlc"][ptf]
+        st.caption(f"{method} {ptf_label.lower()} pivots from the previous period: "
+                   f"high {H:,.0f}, low {L:,.0f}, close {C:,.0f}. They are reference zones, not predictions.")
 
 
 # ------------------------------- trade log --------------------------------
@@ -323,12 +340,12 @@ def render_insights(store):
         st.success(f"**🎯 Focus for your next 20 trades: {res['focus']['title']}**\n\n"
                    f"{res['focus']['rule']}\n\n*Why: {res['focus']['why']}*")
     icons = {"alert": "🔴", "warn": "🟠", "good": "🟢", "info": "🔵"}
-    for finding in res["findings"]:
-        with st.expander(f"{icons[finding['level']]} {finding['title']}",
-                         expanded=finding["level"] == "alert"):
-            st.write(finding["detail"])
-            if finding["table"] is not None and len(finding["table"]):
-                st.dataframe(finding["table"], use_container_width=True)
+    for f in res["findings"]:
+        with st.expander(f"{icons[f['level']]} {f['title']}", expanded=f["level"] == "alert"):
+            st.write(f["detail"])
+            if f["table"] is not None and len(f["table"]):
+                st.dataframe(f["table"], use_container_width=True)
     st.download_button("⬇️ Download review (Markdown)", ins.to_markdown(res), "trading_review.md",
                        "text/markdown")
-    st.caption("Rule-based review of your own log. Small samples mislead. Not financial advice.")
+    st.caption("Rule-based review of your own log. It spots patterns; it can't tell you why they happen "
+               "or guarantee they continue. Not financial advice.")

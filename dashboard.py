@@ -16,8 +16,7 @@ st.set_page_config(page_title="Nifty Pre-Trade Dashboard", page_icon="📈", lay
 
 @st.cache_data(ttl=300)
 def get_market():
-    return (nb.quotes(nb.INDIA), nb.quotes(nb.GLOBAL),
-            nb.quotes(nb.HEAVYWEIGHTS), nb.nifty_technicals(), "Yahoo Finance")
+    return nb.market_data()  # (india, glob, heavy, tech, source)
 
 
 @st.cache_data(ttl=600)
@@ -164,7 +163,7 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Build v8 - dashboard.py (auto insights)")
+st.caption("Build v9 - dashboard.py (multi-period pivot levels)")
 gate()
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()

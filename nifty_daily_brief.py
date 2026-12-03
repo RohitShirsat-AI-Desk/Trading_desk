@@ -83,15 +83,17 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
 
 
 # ----------------------------- DATA --------------------------------------
-def quote(symbol: str):
+def _quote_fetch(symbol: str, intraday: bool = True):
     """Latest price and % change vs previous close, plus an 'as of' time (IST)."""
     try:
         t = yf.Ticker(symbol)
         daily = t.history(period="10d", interval="1d")["Close"].dropna()
-        try:
-            intra = t.history(period="5d", interval="5m")["Close"].dropna()
-        except Exception:
-            intra = None
+        intra = None
+        if intraday:
+            try:
+                intra = t.history(period="5d", interval="5m")["Close"].dropna()
+            except Exception:
+                intra = None
         if intra is not None and len(intra):
             ts = intra.index[-1]
             prior = daily[[d.date() < ts.date() for d in daily.index]]
@@ -108,40 +110,133 @@ def quote(symbol: str):
         return None
 
 
+_QUOTE_CACHE = {}   # last good quote per symbol, shown (marked stale) if Yahoo throttles us
+_HIST_CACHE = {}
+# Instruments where a daily close is enough: saves one Yahoo request each
+DAILY_ONLY = {"GC=F", "^DJI", "^IXIC", "^GSPC"}
+
+
+def quote(symbol: str, intraday: bool = True):
+    """Latest quote; on failure (e.g. Yahoo rate limit) returns the last good one, marked stale."""
+    r = _quote_fetch(symbol, intraday)
+    if r:
+        _QUOTE_CACHE[symbol] = r
+        return r
+    old = _QUOTE_CACHE.get(symbol)
+    if old:
+        return {**old, "asof": old["asof"].replace(" (stale)", "") + " (stale)"}
+    return None
+
+
 def quotes(mapping: dict) -> dict:
-    return {name: quote(sym) for name, sym in mapping.items()}
+    return {name: quote(sym, intraday=not (sym in DAILY_ONLY or sym.endswith(".NS")))
+            for name, sym in mapping.items()}
+
+
+def yahoo_history(symbol, period, interval):
+    """Chart data with one retry. Returns (DataFrame, is_stale). Falls back to the last good copy."""
+    import time
+    key, err = (symbol, period, interval), None
+    for attempt in range(2):
+        try:
+            h = yf.Ticker(symbol).history(period=period, interval=interval).dropna(subset=["Close"])
+            if len(h):
+                _HIST_CACHE[key] = h
+                return h, False
+            err = RuntimeError("Yahoo returned no data (it may be rate limiting this server)")
+        except Exception as e:
+            err = e
+        if attempt == 0:
+            time.sleep(1.5)
+    if key in _HIST_CACHE:
+        return _HIST_CACHE[key], True
+    raise err
+
+
+PIVOT_METHODS = ["Classic", "Fibonacci", "Camarilla", "Woodie"]
+
+
+def pivot_levels(H, L, C, method="Classic"):
+    """Ordered {name: price}, highest first. H/L/C = previous period's high, low, close."""
+    rng = H - L
+    p = (H + L + C) / 3
+    if method == "Woodie":
+        p = (H + L + 2 * C) / 4
+        return {"R2": p + rng, "R1": 2 * p - L, "Pivot": p, "S1": 2 * p - H, "S2": p - rng}
+    if method == "Fibonacci":
+        return {"R3": p + rng, "R2": p + 0.618 * rng, "R1": p + 0.382 * rng, "Pivot": p,
+                "S1": p - 0.382 * rng, "S2": p - 0.618 * rng, "S3": p - rng}
+    if method == "Camarilla":  # R3/S3 = reversal zones, R4/S4 = breakout levels
+        k = 1.1
+        return {"R4": C + rng * k / 2, "R3": C + rng * k / 4, "R2": C + rng * k / 6, "R1": C + rng * k / 12,
+                "Pivot": p, "S1": C - rng * k / 12, "S2": C - rng * k / 6, "S3": C - rng * k / 4,
+                "S4": C - rng * k / 2}
+    return {"R2": p + rng, "R1": 2 * p - L, "Pivot": p, "S1": 2 * p - H, "S2": p - rng}
+
+
+def _ohlc_periods(h):
+    """High/low/close of the last completed day, week and month (for pivot periods)."""
+    out = {"day": (float(h["High"].iloc[-1]), float(h["Low"].iloc[-1]), float(h["Close"].iloc[-1]))}
+    idx = h.index.tz_localize(None) if getattr(h.index, "tz", None) is not None else h.index
+    today = pd.Timestamp(dt.datetime.now(IST).date())
+    for key, freq in (("week", "W"), ("month", "M")):
+        try:
+            g = h.assign(_p=idx.to_period(freq)).groupby("_p").agg(
+                High=("High", "max"), Low=("Low", "min"), Close=("Close", "last"))
+            g = g[g.index < today.to_period(freq)]
+            if len(g):
+                r = g.iloc[-1]
+                out[key] = (float(r["High"]), float(r["Low"]), float(r["Close"]))
+        except Exception:
+            pass
+    return out
+
+
+def tech_from_df(h):
+    """h: DataFrame with High/Low/Close and a date index, oldest first."""
+    h = h.dropna(subset=["High", "Low", "Close"])
+    now = dt.datetime.now(IST)
+    if h.index[-1].date() == now.date() and now.time() < dt.time(15, 35):
+        h = h.iloc[:-1]  # today's candle is still forming; use completed sessions
+    c, hi, lo = h["Close"], h["High"], h["Low"]
+    last = h.iloc[-1]
+    H, L, C = float(last["High"]), float(last["Low"]), float(last["Close"])
+    p = (H + L + C) / 3
+    delta = c.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100.0 if loss.iloc[-1] == 0 else float(100 - 100 / (1 + gain.iloc[-1] / loss.iloc[-1]))
+    d20, d50, d200 = (float(c.rolling(n).mean().iloc[-1]) for n in (20, 50, 200))
+    if C > d20 > d50:
+        trend = "Uptrend (close > 20DMA > 50DMA)"
+    elif C < d20 < d50:
+        trend = "Downtrend (close < 20DMA < 50DMA)"
+    else:
+        trend = "Mixed / sideways"
+    wk = h.tail(5)
+    return {
+        "ohlc": _ohlc_periods(h),
+        "date": h.index[-1].strftime("%d %b %Y"),
+        "H": H, "L": L, "C": C, "pivot": p,
+        "R1": 2 * p - L, "R2": p + (H - L), "S1": 2 * p - H, "S2": p - (H - L),
+        "dma20": d20, "dma50": d50, "dma200": d200, "rsi": rsi,
+        "trend": trend,
+        "wk_high": float(wk["High"].max()), "wk_low": float(wk["Low"].min()),
+        "hi52": float(hi.tail(252).max()), "lo52": float(lo.tail(252).min()),
+    }
 
 
 def nifty_technicals():
     try:
-        h = yf.Ticker("^NSEI").history(period="14mo").dropna()
-        c, hi, lo = h["Close"], h["High"], h["Low"]
-        last = h.iloc[-1]
-        H, L, C = float(last["High"]), float(last["Low"]), float(last["Close"])
-        p = (H + L + C) / 3
-        delta = c.diff()
-        gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-        loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
-        rsi = float(100 - 100 / (1 + gain.iloc[-1] / loss.iloc[-1]))
-        d20, d50, d200 = (float(c.rolling(n).mean().iloc[-1]) for n in (20, 50, 200))
-        if C > d20 > d50:
-            trend = "Uptrend (close > 20DMA > 50DMA)"
-        elif C < d20 < d50:
-            trend = "Downtrend (close < 20DMA < 50DMA)"
-        else:
-            trend = "Mixed / sideways"
-        wk = h.tail(5)
-        return {
-            "date": h.index[-1].strftime("%d %b %Y"),
-            "H": H, "L": L, "C": C, "pivot": p,
-            "R1": 2 * p - L, "R2": p + (H - L), "S1": 2 * p - H, "S2": p - (H - L),
-            "dma20": d20, "dma50": d50, "dma200": d200, "rsi": rsi,
-            "trend": trend,
-            "wk_high": float(wk["High"].max()), "wk_low": float(wk["Low"].min()),
-            "hi52": float(hi.tail(252).max()), "lo52": float(lo.tail(252).min()),
-        }
+        return tech_from_df(yf.Ticker("^NSEI").history(period="14mo"))
     except Exception:
         return None
+
+
+def market_data():
+    """Return (india, global, heavyweights, technicals, source) using Yahoo Finance."""
+    return (quotes(INDIA), quotes(GLOBAL), quotes(HEAVYWEIGHTS),
+            nifty_technicals(), "Yahoo Finance")
 
 
 def fii_dii():
@@ -449,8 +544,9 @@ def main():
     now = dt.datetime.now(IST)
 
     print("Fetching market data...")
-    india, glob, heavy = quotes(INDIA), quotes(GLOBAL), quotes(HEAVYWEIGHTS)
-    tech, fii = nifty_technicals(), fii_dii()
+    india, glob, heavy, tech, source = market_data()
+    print("Data source:", source)
+    fii = fii_dii()
     print("Fetching news...")
     news = fetch_news()
     events = load_events()
