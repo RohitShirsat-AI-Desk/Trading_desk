@@ -203,6 +203,24 @@ def analyze(df):
                                + _hint(len(after))))
             focus_candidates.append((2, "Stop after two losses in a day",
                                      RULES["Revenge trade"], f"after-loss trades average {inr(a)}"))
+    if "override" in c:
+        overridden, followed = c[c["override"]], c[~c["override"]]
+        if len(overridden) >= 3 and len(followed) >= 3:
+            override_pnl = overridden["pnl"].mean()
+            followed_pnl = followed["pnl"].mean()
+            if override_pnl < followed_pnl:
+                findings.append(_f(
+                    "alert" if override_pnl < 0 else "warn",
+                    "Trades taken against your own pre-trade gate do worse",
+                    f"{len(overridden)} trades logged after overriding the gate average "
+                    f"{inr(override_pnl)} vs {inr(followed_pnl)} for the rest."
+                    + _hint(len(overridden)),
+                ))
+                focus_candidates.append((
+                    2, "Respect your pre-trade gate",
+                    "When the gate says stop (checklist, loss limit, trade cap), don't trade.",
+                    f"override trades average {inr(override_pnl)}",
+                ))
     daily = c.groupby("date").agg(trades=("pnl", "size"), pnl=("pnl", "sum"))
     heavy, light = daily[daily["trades"] >= 4], daily[daily["trades"] < 4]
     if len(heavy) >= 3 and len(light) >= 3 and heavy["pnl"].mean() < light["pnl"].mean():

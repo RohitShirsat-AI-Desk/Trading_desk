@@ -9,7 +9,10 @@ import streamlit as st
 
 import nifty_daily_brief as nb
 import desk_ui as ui
+import journal_logic as jl
 import storage
+import today_logic as tl
+import today_screen as ts
 
 st.set_page_config(page_title="Nifty Pre-Trade Dashboard", page_icon="📈", layout="wide")
 
@@ -222,19 +225,42 @@ if st.button("🔄 Refresh now"):
     st.rerun()
 store = get_store()
 ui.apply_thresholds(store)
-tab_mkt, tab_chart, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
-    ["📊 Market", "📈 Chart", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
+guard = ui.load_guardrails(store)
+market = get_market()
+fii, events, now = get_fii(), nb.load_events(), dt.datetime.now(nb.IST)
+today_iso = now.date().isoformat()
+try:
+    trades_df = jl.enrich(store.trades_list())
+except Exception as ex:
+    trades_df = pd.DataFrame()
+    st.warning(f"Trade log unavailable: {ex}")
+try:
+    saved_journal = store.journal_get(today_iso)
+except Exception as ex:
+    saved_journal = {}
+    st.warning(f"Today's journal unavailable: {ex}")
+flags = nb.build_flags(market[0], market[1], fii, now.date(), events)
+label = nb.caution_level(flags)[0]
+status = tl.compute_status(trades_df, (saved_journal or {}).get("checklist", {}), guard, label,
+                           today_iso, len(nb.MANUAL_PRETRADE))
+
+ts.live_ticker(market[1].get("USD/INR"))
+tab_today, tab_mkt, tab_chart, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
+    ["🏠 Today", "📊 Market", "📈 Chart", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
+with tab_today:
+    ts.render_today(store, market, fii, events, status, trades_df, saved_journal, flags, label, now)
 with tab_mkt:
     dashboard()
 with tab_chart:
-    ui.render_chart(get_market()[3])
+    ui.render_chart(market[3])
 with tab_log:
-    ui.render_trade_log(store, trade_context)
+    ui.render_trade_log(store, trade_context, status)
 with tab_ins:
     ui.render_insights(store)
 with tab_jr:
-    ui.render_journal(store, nb.load_events())
+    ui.render_journal(store, events)
 with tab_tools:
     ui.render_tools(store)
+    ui.render_guardrails(store)
 st.caption("Automated summary from Zerodha Kite / Yahoo Finance / NSE / RSS. May be delayed or "
            "inaccurate. For your personal use only. Not financial advice.")

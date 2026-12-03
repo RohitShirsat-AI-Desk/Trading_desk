@@ -47,6 +47,7 @@ class KiteData:
                 "last": last,
                 "chg": (last / previous - 1) * 100 if previous else 0.0,
                 "asof": asof,
+                "open": float((quote.get("ohlc") or {}).get("open") or 0) or None,
             }
         return picked
 

@@ -1,0 +1,7 @@
+# Dark mode first. For light mode use the app menu (top right) > Settings > Theme.
+[theme]
+base = "dark"
+backgroundColor = "#0B0E11"
+secondaryBackgroundColor = "#12151C"
+textColor = "#E6EAF0"
+primaryColor = "#4C8DFF"

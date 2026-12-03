@@ -17,6 +17,7 @@ def enrich(trades):
     ctx = df["context"].apply(lambda c: c if isinstance(c, dict) else {})
     df["caution"] = ctx.apply(lambda c: c.get("caution") or "n/a")
     df["weekday"] = df["date"].dt.day_name()
+    df["override"] = ctx.apply(lambda c: bool(c.get("gate_override")))
     df["setup"] = df["setup"].fillna("n/a")
     df["mistake"] = df["mistake"].fillna("None")
     return df

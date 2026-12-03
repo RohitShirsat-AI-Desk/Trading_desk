@@ -11,6 +11,7 @@ import insights as ins
 import options
 import journal_logic as jl
 import nifty_daily_brief as nb
+import today_logic as tl
 
 SETUPS = ["Breakout", "Pullback", "Reversal", "Range fade", "Gap play", "News / event", "Other"]
 MISTAKES = ["None", "FOMO", "Moved stop", "Oversized", "Revenge trade", "Early exit",
@@ -168,15 +169,19 @@ def render_chart(tech):
 
 
 # ------------------------------- trade log --------------------------------
-def render_trade_log(store, get_context):
+def render_trade_log(store, get_context, status=None):
     if getattr(store, "ephemeral_on_cloud", False) and os.path.exists("/mount/src"):
         st.error("Trades are being saved to a temporary file that is WIPED when the app reboots. "
                  "Add your Supabase details in Secrets (see setup notes) before logging real trades.")
 
     with st.expander("➕ Log a trade"):
+        override = False
         with st.form("add_trade", clear_on_submit=True):
             a, b, c = st.columns(3)
             d = a.date_input("Date", today())
+            if status and status["blocked"] and d == today():
+                st.warning("Pre-trade gate: " + "; ".join(status["reasons"]))
+                override = st.checkbox("I'm logging a trade for today anyway (tag as gate override)")
             inst = b.text_input("Instrument", "NIFTY")
             direction = c.selectbox("Direction", ["Long", "Short"])
             q, e, s_, t = st.columns(4)
@@ -196,16 +201,21 @@ def render_trade_log(store, get_context):
                 elif stop > 0 and ((direction == "Long" and stop >= entry) or
                                    (direction == "Short" and stop <= entry)):
                     st.error("Stop loss is on the wrong side of the entry for this direction.")
+                elif status and status["blocked"] and d == today() and not override:
+                    st.error("The pre-trade gate is closed. Tick the override box to log this trade.")
                 elif closed and exit_px <= 0:
                     st.error("Enter the exit price, or untick 'already closed'.")
                 else:
                     try:
+                        context = get_context()
+                        if status and status["blocked"] and d == today():
+                            context.update(gate_override=True, gate_reasons=status["reasons"])
                         store.trade_add({
                             "date": d.isoformat(), "instrument": inst.strip().upper() or "NIFTY",
                             "direction": direction, "qty": qty, "entry": entry,
                             "stop": stop or None, "target": target or None,
                             "exit": exit_px if closed else None, "setup": setup,
-                            "mistake": mistake, "notes": notes, "context": get_context()})
+                            "mistake": mistake, "notes": notes, "context": context})
                         st.success("Saved, with today's market context attached.")
                     except Exception as ex:
                         st.error(f"Could not save: {ex}")
@@ -379,6 +389,47 @@ def render_tools(store):
             st.success("Saved. The Market tab uses these on its next refresh.")
         except Exception as ex:
             st.error(f"Could not save: {ex}")
+
+
+# --------------------------- guardrail settings ----------------------------
+def load_guardrails(store):
+    if "guard" not in st.session_state:
+        try:
+            saved = store.setting_get("guardrails", {}) or {}
+        except Exception as ex:
+            st.warning(f"Could not load risk rules: {ex}")
+            saved = {}
+        st.session_state["guard"] = {**tl.GUARD_DEFAULTS, **saved}
+    return st.session_state["guard"]
+
+
+def render_guardrails(store):
+    st.divider()
+    st.subheader("Daily risk rules")
+    current = load_guardrails(store)
+    guard = dict(current)
+    a, b, c = st.columns(3)
+    guard["loss_limit"] = a.number_input(
+        "Daily loss limit (₹, 0 = none)", min_value=0.0, step=500.0,
+        value=float(guard["loss_limit"])
+    )
+    guard["max_trades_normal"] = int(b.number_input(
+        "Max trades, normal day", min_value=1, step=1,
+        value=int(guard["max_trades_normal"])
+    ))
+    guard["max_trades_caution"] = int(c.number_input(
+        "Max trades, caution day", min_value=1, step=1,
+        value=int(guard["max_trades_caution"])
+    ))
+    if st.button("Save risk rules"):
+        try:
+            store.setting_set("guardrails", guard)
+            st.session_state["guard"] = guard
+            st.success("Saved. The Today screen uses these now.")
+        except Exception as ex:
+            st.error(f"Could not save: {ex}")
+    st.caption("These are your own rules for staying disciplined, not recommendations. "
+               "Pick numbers you can actually follow.")
 
 
 # ------------------------------- insights ---------------------------------

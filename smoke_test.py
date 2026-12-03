@@ -58,12 +58,12 @@ at = AppTest.from_file(str(HERE / "dashboard.py"), default_timeout=90).run()
 
 exceptions = [str(e.value) for e in at.exception]
 errors = [str(e.value) for e in at.error]
-print(f"Tabs rendered: {len(at.tabs)} (expected at least 6)")
+print(f"Tabs rendered: {len(at.tabs)} (expected at least 7)")
 print(f"Titles: {[t.value for t in at.title]}")
 
 for msg in errors:
     print("WARNING (st.error shown on page):", msg[:200])
-if exceptions or len(at.tabs) < 6:
+if exceptions or len(at.tabs) < 7:
     for msg in exceptions:
         print("FAIL (exception):", msg[:500])
     sys.exit("SMOKE TEST FAILED: fix the problems above before committing.")

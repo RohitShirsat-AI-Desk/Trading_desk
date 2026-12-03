@@ -87,11 +87,14 @@ def _quote_fetch(symbol: str, intraday: bool = True):
     """Latest price and % change vs previous close, plus an 'as of' time (IST)."""
     try:
         t = yf.Ticker(symbol)
-        daily = t.history(period="10d", interval="1d")["Close"].dropna()
+        daily_history = t.history(period="10d", interval="1d").dropna(subset=["Close"])
+        daily = daily_history["Close"]
+        intra_history = None
         intra = None
         if intraday:
             try:
-                intra = t.history(period="5d", interval="5m")["Close"].dropna()
+                intra_history = t.history(period="5d", interval="5m").dropna(subset=["Close"])
+                intra = intra_history["Close"]
             except Exception:
                 intra = None
         if intra is not None and len(intra):
@@ -99,12 +102,17 @@ def _quote_fetch(symbol: str, intraday: bool = True):
             prior = daily[[d.date() < ts.date() for d in daily.index]]
             if len(prior):
                 last, prev = float(intra.iloc[-1]), float(prior.iloc[-1])
+                day = intra_history[[d.date() == ts.date() for d in intra_history.index]]
+                open_price = float(day["Open"].iloc[0]) if len(day) and "Open" in day else None
                 return {"last": last, "chg": (last / prev - 1) * 100,
-                        "asof": ts.tz_convert(IST).strftime("%d %b %H:%M")}
+                        "asof": ts.tz_convert(IST).strftime("%d %b %H:%M"),
+                        "open": open_price}
         if len(daily) >= 2:  # fallback: daily closes only
             last, prev = float(daily.iloc[-1]), float(daily.iloc[-2])
             return {"last": last, "chg": (last / prev - 1) * 100,
-                    "asof": daily.index[-1].strftime("%d %b") + " (close)"}
+                    "asof": daily.index[-1].strftime("%d %b") + " (close)",
+                    "open": float(daily_history["Open"].iloc[-1])
+                    if "Open" in daily_history and pd.notna(daily_history["Open"].iloc[-1]) else None}
         return None
     except Exception:
         return None
@@ -216,6 +224,7 @@ def tech_from_df(h):
     wk = h.tail(5)
     return {
         "ohlc": _ohlc_periods(h),
+        "day_chg": (float(c.iloc[-1]) / float(c.iloc[-2]) - 1) * 100 if len(c) > 1 else None,
         "date": h.index[-1].strftime("%d %b %Y"),
         "H": H, "L": L, "C": C, "pivot": p,
         "R1": 2 * p - L, "R2": p + (H - L), "S1": 2 * p - H, "S2": p - (H - L),

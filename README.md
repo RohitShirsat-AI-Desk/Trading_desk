@@ -4,7 +4,8 @@
 
 The integrated Streamlit dashboard includes live market data, charts, a trade
 log, a daily journal, and trading tools. It uses Yahoo Finance for market data
-and SQLite for local storage by default.
+and SQLite for local storage by default. Streamlit's app theme is configured
+for dark mode in `.streamlit/config.toml`.
 
 ```bash
 python -m venv .venv

@@ -67,11 +67,15 @@ class FakeKite:
 class KiteIntegrationTests(unittest.TestCase):
     def test_pick_converts_kite_quote_to_dashboard_shape(self):
         quote = KiteData.pick(
-            {"NSE:NIFTY 50": {"last_price": 22000, "ohlc": {"close": 20000}}},
+            {"NSE:NIFTY 50": {
+                "last_price": 22000,
+                "ohlc": {"open": 21000, "close": 20000},
+            }},
             {"Nifty 50": "NSE:NIFTY 50"},
         )["Nifty 50"]
         self.assertEqual(quote["last"], 22000)
         self.assertAlmostEqual(quote["chg"], 10)
+        self.assertEqual(quote["open"], 21000)
 
     def test_candles_resolve_symbol_and_map_interval(self):
         fake = FakeKite()
