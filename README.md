@@ -34,11 +34,16 @@ For persistent cloud storage:
    in its SQL Editor.
 2. Set `SUPABASE_URL` and the project's **service role** key in the Streamlit
    app's Secrets settings. Never expose or commit the service role key.
-3. Set `APP_PASSWORD` in Secrets. The app uses one shared journal identity, so
-   keep access private.
-4. Deploy this repository to Streamlit Community Cloud and set the app's main
+3. Set `APP_PASSWORD` in Secrets. It is required when Kite credentials are
+   configured. The app uses one shared journal identity, so keep access private.
+4. To enable Zerodha data, also set `KITE_API_KEY` and `KITE_API_SECRET` in
+   Secrets. Register the Streamlit app URL as the redirect URL in your Kite
+   Connect app settings. Kite login is required each trading day; without Kite
+   credentials, market data and charts use Yahoo Finance and option-chain
+   levels are disabled.
+5. Deploy this repository to Streamlit Community Cloud and set the app's main
    file to `dashboard.py`.
 
-Optional Supabase credentials may also be provided as environment variables
-for local development. Market feeds can be delayed or unavailable; confirm all
-data independently. This application is not financial advice.
+Optional Supabase and Kite credentials may also be provided as environment
+variables for local development. Market feeds can be delayed or unavailable;
+confirm all data independently. This application is not financial advice.

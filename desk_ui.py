@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import insights as ins
+import options
 import journal_logic as jl
 import nifty_daily_brief as nb
 
@@ -40,9 +41,23 @@ def apply_thresholds(store):
 
 
 # -------------------------------- chart -----------------------------------
+KITE_CHART = {"Nifty 50": "NSE:NIFTY 50", "Bank Nifty": "NSE:NIFTY BANK", "India VIX": "NSE:INDIA VIX"}
+KITE_DAYS = {"5d": 5, "1mo": 30, "3mo": 90, "1y": 365, "3y": 1095}
+
+
 @st.cache_data(ttl=300, show_spinner="Loading chart...")
 def history(symbol, period, interval):
     return nb.yahoo_history(symbol, period, interval)  # (df, is_stale)
+
+
+@st.cache_data(ttl=300, show_spinner="Loading option chain...")
+def option_chain(_kite, _bucket):
+    return options.get_chain(_kite)
+
+
+@st.cache_data(ttl=120, show_spinner="Loading chart from Zerodha...")
+def kite_history(_kite, kite_symbol, interval, days, _bucket):
+    return _kite.candles(kite_symbol, interval, days)
 
 
 def render_chart(tech):
@@ -52,18 +67,51 @@ def render_chart(tech):
     show_ma = c3.checkbox("20 / 50 moving averages", True)
     is_nifty = name == "Nifty 50"
     show_piv = c3.checkbox("Pivot levels", True) and is_nifty
+    show_oi = c3.checkbox(
+        "Option-chain levels (OI walls, max pain)", False,
+        disabled=nb.KITE is None,
+        help="Connect Zerodha Kite to load option-chain open interest.",
+    ) and is_nifty
+    if is_nifty and nb.KITE is None:
+        st.caption("Connect Zerodha Kite to enable option-chain levels.")
     method, ptf, ptf_label = "Classic", "day", "Daily"
     if show_piv:
         p1, p2 = st.columns(2)
         method = p1.selectbox("Pivot method", nb.PIVOT_METHODS)
         ptf_label = p2.selectbox("Pivot period", ["Daily", "Weekly", "Monthly"])
         ptf = {"Daily": "day", "Weekly": "week", "Monthly": "month"}[ptf_label]
+    oi = None
+    if show_oi:
+        try:
+            bucket = dt.datetime.now(nb.IST).strftime("%Y%m%d%H%M")[:-1]
+            chain, spot, osrc = option_chain(nb.KITE, bucket)
+            expiries = sorted(chain["expiry"].unique())
+            exp = st.selectbox("Option expiry", expiries, format_func=lambda e: e.strftime("%d %b %Y"))
+            lv = options.levels(chain[chain["expiry"] == exp], spot)
+            oi = (lv, osrc, exp) if lv else None
+            if not lv:
+                st.info("Option chain loaded but has no open interest yet.")
+        except Exception as e:
+            st.warning("Could not load the option chain. NSE often blocks cloud servers; connecting "
+                       f"Zerodha Kite fixes this. (Details: {str(e)[:200]})")
     period, interval = TIMEFRAMES[tf]
-    try:
-        h, stale = history(CHART_SYMBOLS[name], period, interval)
-    except Exception as e:
-        st.error(f"Could not load chart data: {e}")
-        return
+    h, stale, src = None, False, "Yahoo Finance"
+    if nb.KITE is not None:
+        try:
+            bucket = dt.datetime.now(nb.IST).strftime("%Y%m%d%H%M")[:-1]  # refresh every ~10 min
+            h = kite_history(nb.KITE, KITE_CHART[name], interval, KITE_DAYS[period], bucket)
+            src = "Zerodha Kite"
+        except Exception as e:
+            st.warning(f"Kite chart data failed ({type(e).__name__}); trying Yahoo Finance.")
+            h = None
+    if h is None:
+        try:
+            h, stale = history(CHART_SYMBOLS[name], period, interval)
+        except Exception as e:
+            st.warning("Yahoo Finance is rate-limiting this server, so the chart can't load right now. "
+                       "Wait a few minutes and press 'Refresh now'. This goes away with a Zerodha "
+                       f"subscription. (Details: {e})")
+            return
     if stale:
         st.info("Showing the last chart that loaded; Yahoo is rate-limiting right now.")
     if h.empty:
@@ -84,17 +132,39 @@ def render_chart(tech):
                               annotation_text=f"{k} {v:,.0f}", annotation_position="right")
         else:
             st.info(f"Not enough history to compute {ptf_label.lower()} pivots yet.")
+    if oi:
+        lv = oi[0]
+        for label, key in (("Call wall", "call_wall"), ("Put wall", "put_wall"), ("Max pain", "max_pain")):
+            fig.add_hline(y=lv[key], line_dash="dashdot", line_width=1.5, line_color="#E8B04A",
+                          annotation_text=f"{label} {lv[key]:,.0f}", annotation_position="left")
     breaks = [dict(bounds=["sat", "mon"])]
     if interval != "1d":
         breaks.append(dict(bounds=[15.5, 9.25], pattern="hour"))
     fig.update_xaxes(rangebreaks=breaks, rangeslider_visible=False)
     fig.update_layout(height=560, margin=dict(l=10, r=60, t=30, b=10), legend=dict(orientation="h"))
     st.plotly_chart(fig, use_container_width=True)
-    st.caption("Chart data: Yahoo Finance (can lag ~15 min). Moving averages are of the bars shown.")
+    st.caption(f"Chart data: {src}. Yahoo data can lag ~15 min. Moving averages are of the bars shown.")
     if show_piv and (tech or {}).get("ohlc", {}).get(ptf):
         H, L, C = tech["ohlc"][ptf]
         st.caption(f"{method} {ptf_label.lower()} pivots from the previous period: "
                    f"high {H:,.0f}, low {L:,.0f}, close {C:,.0f}. They are reference zones, not predictions.")
+    if oi:
+        lv, osrc, exp = oi
+        m = st.columns(4)
+        m[0].metric("PCR (put/call OI)", f"{lv['pcr']:.2f}" if lv["pcr"] else "n/a")
+        m[1].metric("Call wall (resistance)", f"{lv['call_wall']:,.0f}")
+        m[2].metric("Put wall (support)", f"{lv['put_wall']:,.0f}")
+        m[3].metric("Max pain", f"{lv['max_pain']:,.0f}")
+        with st.expander("Top open-interest strikes"):
+            a, b = st.columns(2)
+            a.markdown("**Calls**")
+            a.dataframe(lv["top_calls"], hide_index=True, use_container_width=True)
+            b.markdown("**Puts**")
+            b.dataframe(lv["top_puts"], hide_index=True, use_container_width=True)
+        st.caption(f"Option data: {osrc}, expiry {exp:%d %b %Y}, refreshed about every 5 minutes. Call wall = "
+                   "highest call OI at or above spot; put wall = highest put OI at or below spot. Heavy OI "
+                   "often marks where prices stall, but walls break, especially near expiry and on news. "
+                   "Max pain is computed on the strikes loaded.")
 
 
 # ------------------------------- trade log --------------------------------

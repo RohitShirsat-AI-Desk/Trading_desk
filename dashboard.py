@@ -38,10 +38,20 @@ def secret(name):
     return v or os.getenv(name)
 
 
+@st.cache_resource
+def token_store():
+    return {}  # holds today's Kite access token in server memory
+
+
 def gate():
-    """Optional password gate for private deployments."""
+    """Password gate. Kite data must not be shown to other people, so keep this private."""
     pw = secret("APP_PASSWORD")
-    if not pw or st.session_state.get("authed"):
+    if not pw:
+        if secret("KITE_API_KEY") or secret("KITE_API_SECRET"):
+            st.error("Set APP_PASSWORD before configuring Zerodha Kite credentials.")
+            st.stop()
+        return
+    if st.session_state.get("authed"):
         return
     entered = st.text_input("Password", type="password")
     if entered and entered == pw:
@@ -50,6 +60,42 @@ def gate():
     elif entered:
         st.error("Wrong password")
     st.stop()
+
+
+def setup_kite():
+    """Zerodha daily login: Kite tokens expire every day, so log in once each morning."""
+    api_key, api_secret = secret("KITE_API_KEY"), secret("KITE_API_SECRET")
+    if not (api_key and api_secret):
+        nb.KITE = None
+        nb.LAST_KITE_ERROR = None
+        if api_key or api_secret:
+            st.warning("Set both KITE_API_KEY and KITE_API_SECRET to enable Zerodha Kite.")
+        return  # Kite not configured: Yahoo Finance is used
+    from kiteconnect import KiteConnect
+    from kite_source import KiteData
+    store = token_store()
+    today = dt.datetime.now(nb.IST).date().isoformat()
+    rt = st.query_params.get("request_token")
+    if rt:
+        try:
+            if store.get("date") != today:
+                sess = KiteConnect(api_key=api_key).generate_session(rt, api_secret=api_secret)
+                store.update(date=today, token=sess["access_token"])
+                st.cache_data.clear()
+        except Exception as e:
+            st.error(f"Zerodha login failed: {e}")
+        finally:
+            st.query_params.clear()
+    if store.get("date") == today and store.get("token"):
+        k = KiteConnect(api_key=api_key)
+        k.set_access_token(store["token"])
+        nb.KITE = KiteData(k)
+        return
+    nb.KITE = None
+    nb.LAST_KITE_ERROR = None
+    st.warning("Not logged in to Zerodha yet. Showing Yahoo Finance data. "
+               "Log in once per day to switch to Kite data.")
+    st.link_button("Log in to Zerodha", KiteConnect(api_key=api_key).login_url())
 
 
 @st.cache_resource
@@ -104,6 +150,11 @@ def dashboard():
 
     st.caption(f"Page refreshed {now:%A %d %b %Y, %H:%M:%S} IST (every 5 min). NSE hours: 9:15-15:30 IST, Mon-Fri. Each row shows its own data time under As of.")
     st.caption(f"Data source: {source}")
+    if nb.LAST_KITE_ERROR:
+        st.warning(f"Kite problem (fell back to Yahoo where needed): {nb.LAST_KITE_ERROR}")
+        if "TokenException" in nb.LAST_KITE_ERROR:
+            token_store().clear()
+            st.info("Zerodha session expired. Reload this page and log in again.")
     banner = {"NORMAL": st.success, "MODERATE CAUTION": st.warning, "HIGH CAUTION": st.error}[label]
     banner(f"Overall: {label}")
 
@@ -163,8 +214,9 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Build v9 - dashboard.py (multi-period pivot levels)")
+st.caption("Build v9 - dashboard.py (pivot methods, option-chain levels)")
 gate()
+setup_kite()
 if st.button("🔄 Refresh now"):
     st.cache_data.clear()
     st.rerun()
@@ -184,5 +236,5 @@ with tab_jr:
     ui.render_journal(store, nb.load_events())
 with tab_tools:
     ui.render_tools(store)
-st.caption("Automated summary from Yahoo Finance / NSE / RSS. May be delayed or "
+st.caption("Automated summary from Zerodha Kite / Yahoo Finance / NSE / RSS. May be delayed or "
            "inaccurate. For your personal use only. Not financial advice.")

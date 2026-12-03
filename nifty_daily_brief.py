@@ -233,10 +233,43 @@ def nifty_technicals():
         return None
 
 
+# ---- Zerodha Kite (optional). Set KITE to a kite_source.KiteData to use it. ----
+KITE = None
+LAST_KITE_ERROR = None
+KITE_INDIA = {"Nifty 50": "NSE:NIFTY 50", "Bank Nifty": "NSE:NIFTY BANK",
+              "India VIX": "NSE:INDIA VIX"}
+KITE_HEAVY = {"HDFC Bank": "NSE:HDFCBANK", "Reliance": "NSE:RELIANCE",
+              "ICICI Bank": "NSE:ICICIBANK", "Infosys": "NSE:INFY", "TCS": "NSE:TCS",
+              "Bharti Airtel": "NSE:BHARTIARTL", "L&T": "NSE:LT", "ITC": "NSE:ITC"}
+
+
 def market_data():
-    """Return (india, global, heavyweights, technicals, source) using Yahoo Finance."""
-    return (quotes(INDIA), quotes(GLOBAL), quotes(HEAVYWEIGHTS),
-            nifty_technicals(), "Yahoo Finance")
+    """Return (india, glob, heavy, tech, source). Indian data from Kite when KITE is set
+    (falls back to Yahoo if Kite fails); global cues always come from Yahoo."""
+    global LAST_KITE_ERROR
+    glob = quotes(GLOBAL)
+    india = heavy = tech = None
+    source = "Yahoo Finance"
+    if KITE is not None:
+        errors = []
+        try:
+            raw = KITE.fetch({**KITE_INDIA, **KITE_HEAVY})
+            india, heavy = KITE.pick(raw, KITE_INDIA), KITE.pick(raw, KITE_HEAVY)
+            source = "Zerodha Kite (India) + Yahoo Finance (global)"
+            try:
+                token = raw[KITE_INDIA["Nifty 50"]]["instrument_token"]
+                tech = tech_from_df(KITE.daily_history(token))
+            except Exception as e:
+                errors.append(f"history: {type(e).__name__}: {e}")
+        except Exception as e:
+            errors.append(f"quotes: {type(e).__name__}: {e}")
+            india = heavy = None
+            source = "Yahoo Finance (Kite failed)"
+        LAST_KITE_ERROR = "; ".join(errors) or None
+    india = india or quotes(INDIA)
+    heavy = heavy or quotes(HEAVYWEIGHTS)
+    tech = tech or nifty_technicals()
+    return india, glob, heavy, tech, source
 
 
 def fii_dii():
@@ -544,8 +577,15 @@ def main():
     now = dt.datetime.now(IST)
 
     print("Fetching market data...")
+    global KITE
+    if os.getenv("KITE_API_KEY") and os.getenv("KITE_ACCESS_TOKEN"):
+        from kiteconnect import KiteConnect
+        from kite_source import KiteData
+        k = KiteConnect(api_key=os.getenv("KITE_API_KEY"))
+        k.set_access_token(os.getenv("KITE_ACCESS_TOKEN"))
+        KITE = KiteData(k)
     india, glob, heavy, tech, source = market_data()
-    print("Data source:", source)
+    print("Data source:", source, "|", LAST_KITE_ERROR or "ok")
     fii = fii_dii()
     print("Fetching news...")
     news = fetch_news()
