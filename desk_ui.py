@@ -143,7 +143,7 @@ def render_chart(tech):
         breaks.append(dict(bounds=[15.5, 9.25], pattern="hour"))
     fig.update_xaxes(rangebreaks=breaks, rangeslider_visible=False)
     fig.update_layout(height=560, margin=dict(l=10, r=60, t=30, b=10), legend=dict(orientation="h"))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(f"Chart data: {src}. Yahoo data can lag ~15 min. Moving averages are of the bars shown.")
     if show_piv and (tech or {}).get("ohlc", {}).get(ptf):
         H, L, C = tech["ohlc"][ptf]
@@ -159,9 +159,9 @@ def render_chart(tech):
         with st.expander("Top open-interest strikes"):
             a, b = st.columns(2)
             a.markdown("**Calls**")
-            a.dataframe(lv["top_calls"], hide_index=True, use_container_width=True)
+            a.dataframe(lv["top_calls"], hide_index=True, width="stretch")
             b.markdown("**Puts**")
-            b.dataframe(lv["top_puts"], hide_index=True, use_container_width=True)
+            b.dataframe(lv["top_puts"], hide_index=True, width="stretch")
         st.caption(f"Option data: {osrc}, expiry {exp:%d %b %Y}, refreshed about every 5 minutes. Call wall = "
                    "highest call OI at or above spot; put wall = highest put OI at or below spot. Heavy OI "
                    "often marks where prices stall, but walls break, especially near expiry and on news. "
@@ -260,7 +260,7 @@ def render_trade_log(store, get_context, status=None):
                                    ("weekday", "By weekday", g2)):
             with target:
                 st.markdown(f"**{label}**")
-                st.dataframe(jl.group_table(df, col), use_container_width=True)
+                st.dataframe(jl.group_table(df, col), width="stretch")
     else:
         st.info("Close a trade to see performance stats.")
 
@@ -268,7 +268,7 @@ def render_trade_log(store, get_context, status=None):
     show = df[["id", "date", "instrument", "direction", "qty", "entry", "stop", "exit",
                "pnl", "r", "setup", "mistake", "caution", "status", "notes"]].copy()
     show["date"] = show["date"].dt.strftime("%Y-%m-%d")
-    st.dataframe(show.round(2), hide_index=True, use_container_width=True)
+    st.dataframe(show.round(2), hide_index=True, width="stretch")
     st.download_button("⬇️ Download CSV", show.to_csv(index=False), "trades.csv", "text/csv")
     with st.expander("🗑️ Delete a trade"):
         did = st.selectbox("Trade id", show["id"].astype(int).tolist())
@@ -367,7 +367,7 @@ def render_tools(store):
             rows.append({"Symbol": s, "Last": f"{q['last']:,.2f}" if q else "n/a",
                          "Change": f"{'▲' if q['chg'] >= 0 else '▼'} {q['chg']:+.2f}%" if q else "n/a",
                          "As of (IST)": q.get("asof", "") if q else ""})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         st.caption("Watchlist prices come from Yahoo Finance.")
 
     st.divider()
@@ -465,7 +465,7 @@ def render_insights(store):
         with st.expander(f"{icons[f['level']]} {f['title']}", expanded=f["level"] == "alert"):
             st.write(f["detail"])
             if f["table"] is not None and len(f["table"]):
-                st.dataframe(f["table"], use_container_width=True)
+                st.dataframe(f["table"], width="stretch")
     st.download_button("⬇️ Download review (Markdown)", ins.to_markdown(res), "trading_review.md",
                        "text/markdown")
     st.caption("Rule-based review of your own log. It spots patterns; it can't tell you why they happen "

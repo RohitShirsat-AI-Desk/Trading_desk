@@ -37,7 +37,7 @@ def show_table(title, d):
                          "Change": f"{arrow} {q['chg']:+.2f}%"})
         else:
             rows.append({"Instrument": n, "Last": "n/a", "Change": "n/a"})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
 def metric(col, label, q, inverse=False):
@@ -87,7 +87,7 @@ def dashboard():
         if tech:
             st.write(f"Last session: {tech['date']}  |  H {tech['H']:,.0f}  L {tech['L']:,.0f}  C {tech['C']:,.0f}")
             lv = pd.DataFrame([{k: round(tech[k]) for k in ("S2", "S1", "pivot", "R1", "R2")}])
-            st.dataframe(lv, hide_index=True, use_container_width=True)
+            st.dataframe(lv, hide_index=True, width="stretch")
             st.write(f"20DMA {tech['dma20']:,.0f} | 50DMA {tech['dma50']:,.0f} | "
                      f"200DMA {tech['dma200']:,.0f} | RSI(14) {tech['rsi']:.0f}")
             st.write(f"5-day range {tech['wk_low']:,.0f} to {tech['wk_high']:,.0f} | "
@@ -99,7 +99,7 @@ def dashboard():
             st.subheader("FII / DII net flows (Rs crore)")
             st.dataframe(pd.DataFrame([{"Category": k, "Date": v["date"], "Net": v["net"]}
                                        for k, v in fii.items()]),
-                         hide_index=True, use_container_width=True)
+                         hide_index=True, width="stretch")
         else:
             st.info("FII/DII data unavailable (NSE often blocks cloud servers). Check nseindia.com.")
 
