@@ -19,11 +19,12 @@ import numpy as np
 import pandas as pd
 
 SHAPE_WEIGHT = 0.8
-SESSION_BARS = 75
-MIN_QUERY_BARS = 6
+SESSION_BARS = 75            # 09:15-15:30 in 5-minute bars
+MIN_QUERY_BARS = 6           # 30 minutes; shorter than this is mostly noise
 OPEN_T, CLOSE_T = "09:15", "15:29"
 
 
+# ------------------------------ similarity -------------------------------
 def _znorm(a):
     a = np.asarray(a, dtype=float)
     sd = a.std()
@@ -60,6 +61,7 @@ def rebase_pct(series, base):
     return (np.asarray(series, dtype=float) / float(base) - 1.0) * 100.0
 
 
+# ------------------------------ intraday ---------------------------------
 def to_ist_naive(df):
     """Index in IST wall-clock time, no timezone (works for Yahoo and Kite output)."""
     df = df.copy()
@@ -167,7 +169,7 @@ def match_windows(close, window=26, threshold=75.0, top=5, horizon=12, min_gap=N
     vals = c.to_numpy(dtype=float)
     qpath = rebase_pct(vals[n - window:], vals[n - window])
     cands = []
-    for s in range(0, n - window * 2 + 1):
+    for s in range(0, n - window * 2 + 1):      # windows that end before the query window starts
         e = s + window
         path = rebase_pct(vals[s:e], vals[s])
         ov, sh, sz = overall_similarity(qpath, path)
@@ -183,7 +185,7 @@ def match_windows(close, window=26, threshold=75.0, top=5, horizon=12, min_gap=N
 
     def pack(t):
         ov, sh, sz, s, e = t
-        after_vals = vals[e - 1:e + horizon]
+        after_vals = vals[e - 1:e + horizon]    # starts at the window's last bar
         after = rebase_pct(after_vals, vals[e - 1])
         return {"start": c.index[s], "end": c.index[e - 1], "overall": ov, "shape": sh, "size": sz,
                 "path": rebase_pct(vals[s:e], vals[s]), "after": after,
@@ -205,3 +207,106 @@ def summarize_after(matches, key):
     up = sum(1 for v in vals if v > 0)
     return {"n": len(vals), "up": up, "down": len(vals) - up,
             "avg": float(np.mean(vals)), "median": float(np.median(vals))}
+
+
+# --------------------- several consecutive sessions ------------------------
+MAX_CALENDAR_GAP = 6
+
+
+def bars_per_session(sessions):
+    """The usual number of bars in a full session (75 for 5-minute, 7 for 1-hour)."""
+    counts = pd.Series([len(g) for g in sessions.values()])
+    return int(counts.mode().iloc[0]) if len(counts) else 0
+
+
+def complete_days(sessions):
+    """(sorted list of full sessions, bars per full session)."""
+    bps = bars_per_session(sessions)
+    return sorted(d for d, g in sessions.items() if len(g) == bps), bps
+
+
+def _consecutive(days, pos, ok_gap=MAX_CALENDAR_GAP):
+    for a, b in zip(days, days[1:]):
+        if pos[b] - pos[a] != 1 or (b - a).days > ok_gap:
+            return False
+    return True
+
+
+def _window_path(sessions, days):
+    closes = np.concatenate([sessions[d]["Close"].to_numpy() for d in days])
+    base = float(sessions[days[0]]["Open"].iloc[0])
+    return rebase_pct(closes, base), base
+
+
+def match_days(sessions, end_day, n_days=3, follow=2, threshold=75.0, top=5):
+    """Find older runs of `n_days` consecutive full sessions that look like the run ending on end_day.
+
+    The whole run is one continuous path (overnight gaps included), measured from the run's first
+    open. Chosen matches never overlap the query run and are kept at least n_days apart.
+    For each match, the next `follow` full sessions are returned (fewer if the match is recent).
+    """
+    cd, bps = complete_days(sessions)
+    alld = sorted(sessions)
+    pos = {d: i for i, d in enumerate(alld)}
+    if end_day not in cd:
+        return {"ok": False, "reason": "That day is not a full session."}
+    i0 = cd.index(end_day) - n_days + 1
+    if i0 < 0 or not _consecutive(cd[i0:i0 + n_days], pos):
+        return {"ok": False, "reason": f"No {n_days} consecutive full sessions end on that day in the loaded data."}
+    qdays = cd[i0:i0 + n_days]
+    qpath, _ = _window_path(sessions, qdays)
+    cands = []
+    for i in range(0, len(cd) - n_days + 1):
+        if i + n_days <= i0 or i >= i0 + n_days:
+            days = cd[i:i + n_days]
+            if not _consecutive(days, pos):
+                continue
+            path, base = _window_path(sessions, days)
+            ov, sh, sz = overall_similarity(qpath, path)
+            cands.append((ov, sh, sz, i, days, path, base))
+    cands.sort(key=lambda t: t[0], reverse=True)
+    chosen, below = [], []
+    for t in cands:
+        if any(abs(t[3] - u[3]) < n_days for u in chosen + below):
+            continue
+        (chosen if t[0] >= threshold else below).append(t)
+        if len(chosen) >= top and len(below) >= 3:
+            break
+
+    def pack(t):
+        ov, sh, sz, _, days, path, base = t
+        last_close = float(sessions[days[-1]]["Close"].iloc[-1])
+        nxt, p = [], pos[days[-1]]
+        while len(nxt) < follow and p + 1 < len(alld):
+            d, prev = alld[p + 1], alld[p]
+            if len(sessions[d]) != bps or (d - prev).days > MAX_CALENDAR_GAP:
+                break
+            nxt.append(d)
+            p += 1
+        closes = [float(sessions[d]["Close"].iloc[-1]) for d in nxt]
+        cum = [(c / last_close - 1) * 100 for c in closes]
+        step = [(c / q - 1) * 100 for c, q in zip(closes, [last_close] + closes[:-1])]
+        after_path = np.concatenate([sessions[d]["Close"].to_numpy() for d in nxt]) if nxt else np.array([])
+        return {"days": days, "start": days[0], "end": days[-1], "overall": ov, "shape": sh, "size": sz,
+                "path": path, "full": np.concatenate([path, rebase_pct(after_path, base)]),
+                "after_days": nxt, "after_step": step, "after_cum": cum,
+                "window_change": float(path[-1])}
+
+    return {"ok": True, "n_days": n_days, "follow": follow, "bps": bps, "query_days": qdays,
+            "query_path": qpath, "matches": [pack(t) for t in chosen[:top]],
+            "closest": [pack(t) for t in below[:3]], "n_compared": len(cands),
+            "n_above": sum(1 for t in cands if t[0] >= threshold)}
+
+
+def summarize_days(matches, follow):
+    """Per look-ahead day, summarize the historical close-to-close moves."""
+    rows = []
+    for i in range(follow):
+        steps = [m["after_step"][i] for m in matches if len(m["after_step"]) > i]
+        cums = [m["after_cum"][i] for m in matches if len(m["after_cum"]) > i]
+        if not steps:
+            continue
+        rows.append({"day": i + 1, "n": len(steps), "up": sum(1 for c in cums if c > 0),
+                     "avg_step": float(np.mean(steps)), "avg_cum": float(np.mean(cums)),
+                     "lo_cum": float(min(cums)), "hi_cum": float(max(cums))})
+    return rows

@@ -51,6 +51,25 @@ def load_intraday(_kite, years, bucket):
     return h, "Yahoo Finance", "Yahoo keeps only about 60 days of 5-minute candles, so matches come from a small pool."
 
 
+@st.cache_data(ttl=900, show_spinner="Loading 1-hour history...")
+def load_hourly(_kite, years, bucket):
+    """(DataFrame, source_label, note). Kite 1-hour candles, else Yahoo (up to ~2 years)."""
+    note = ""
+    if _kite is not None:
+        try:
+            end = dt.datetime.now()
+            df = _kite_chunks(_kite, "60minute", end - dt.timedelta(days=int(365 * years)), end, 360)
+            if len(df):
+                return df, "Zerodha Kite", ""
+        except Exception as e:
+            note = f"Kite history failed ({type(e).__name__}); used Yahoo (about 2 years)."
+    try:
+        h, _ = nb.yahoo_history(YAHOO_SYMBOL, "730d", "1h")
+    except Exception:
+        h, _ = nb.yahoo_history(YAHOO_SYMBOL, "2y", "1h")
+    return h, "Yahoo Finance", note or "Yahoo keeps about 2 years of 1-hour candles."
+
+
 @st.cache_data(ttl=3600, show_spinner="Loading weekly history...")
 def load_weekly(_kite, years, bucket):
     """(weekly Close Series, source_label, note)."""
@@ -127,14 +146,18 @@ def render_pattern_match(kite_data):
             "correlation near 0.88.\n"
             "- **Size %**: how close the total high-to-low range is.\n"
             "- **Overall** = 80% shape + 20% size. Only matches at or above your threshold are shown.")
-    mode = st.radio("Search", ["Intraday (5-minute, one day)", "Weekly"], horizontal=True)
+    mode = st.radio("Search", ["1 day · 5 min", "3 days · 5 min", "1 week · 1 hour", "Multi-week · weekly bars"],
+                    horizontal=True)
     c1, c2, c3 = st.columns(3)
     threshold = c1.slider("Minimum similarity %", 50, 95, 75, 1)
     top = c2.slider("Max matches to show", 1, 10, 5)
     bucket = dt.datetime.now(nb.IST).strftime("%Y%m%d%H")
-    if mode.startswith("Intraday"):
+    if mode.startswith("1 day"):
         years = c3.slider("History to search (years, Kite only)", 1, 5, 2)
         _intraday_tab(kite_data, years, threshold, top, bucket)
+    elif mode.startswith(("3 days", "1 week")):
+        years = c3.slider("History to search (years, Kite only)", 1, 5, 2)
+        _multiday_tab(kite_data, years, threshold, top, bucket, hourly=mode.startswith("1 week"))
     else:
         years = c3.slider("History to search (years, Kite only)", 5, 20, 15)
         _weekly_tab(kite_data, years, threshold, top, bucket)
@@ -209,7 +232,7 @@ def _show_intraday(res, threshold):
             else:
                 left.metric("Move so far", _fmt_pct(m["move_so_far"]))
                 left.metric("Rest of that day", _fmt_pct(m["rest_of_day"]))
-            right.plotly_chart(_intraday_fig(res, m), use_container_width=True)
+            right.plotly_chart(_intraday_fig(res, m), width="stretch")
 
 
 def _weekly_tab(kite_data, years, threshold, top, bucket):
@@ -250,4 +273,95 @@ def _weekly_tab(kite_data, years, threshold, top, bucket):
             left.metric("Window move", _fmt_pct(m["window_change"]))
             left.metric(f"Next {m['after_bars']} weeks" if m["after_bars"] else "Next weeks",
                         _fmt_pct(m["after_change"]) if m["after_bars"] else "not yet")
-            right.plotly_chart(_weekly_fig(res, m), use_container_width=True)
+            right.plotly_chart(_weekly_fig(res, m), width="stretch")
+
+
+def _multiday_fig(res, m):
+    bps, n = res["bps"], res["n_days"]
+    w = n * bps
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=list(range(w)), y=m["path"], name=f"{m['start']:%d %b %Y} to {m['end']:%d %b %Y}",
+                             line=dict(color=GREY, width=2)))
+    if len(m["full"]) > w:
+        fig.add_trace(go.Scatter(x=list(range(w - 1, len(m["full"]))), y=m["full"][w - 1:],
+                                 name="Days that followed", line=dict(color=GREY, width=2, dash="dot")))
+    fig.add_trace(go.Scatter(x=list(range(w)), y=res["query_path"], name="Current chart",
+                             line=dict(color=BLUE, width=2.5)))
+    total_days = n + len(m["after_days"])
+    for d in range(1, total_days):
+        fig.add_vline(x=d * bps - 0.5, line_dash="dot", line_width=1,
+                      line_color=BLUE if d == n else "rgba(152,162,179,0.4)")
+    labels = [f"Day {d + 1}" if d < n else f"+{d - n + 1}" for d in range(total_days)]
+    fig.update_xaxes(tickmode="array", tickvals=[d * bps + bps / 2 for d in range(total_days)], ticktext=labels)
+    fig.update_yaxes(title="% from first open")
+    fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h"))
+    return fig
+
+
+def _multiday_tab(kite_data, years, threshold, top, bucket, hourly):
+    loader = load_hourly if hourly else load_intraday
+    try:
+        df, src, note = loader(kite_data, years, bucket)
+    except Exception as e:
+        st.warning(f"Could not load history ({type(e).__name__}). If Yahoo is rate-limiting, wait a few minutes "
+                   f"and press Refresh now. Details: {str(e)[:200]}")
+        return
+    sessions = pl.split_sessions(df)
+    cd, bps = pl.complete_days(sessions)
+    if len(cd) < 12:
+        st.info("Not enough full sessions loaded to compare.")
+        return
+    unit = "1-hour" if hourly else "5-minute"
+    st.caption(f"Data: {src} · {len(cd)} full sessions of {unit} bars ({bps} per day), "
+               f"{cd[0]:%d %b %Y} to {cd[-1]:%d %b %Y}. {note}")
+    a, b, c = st.columns(3)
+    if hourly:
+        n_days = 5
+        a.markdown("**Window: 1 week** (5 consecutive sessions)")
+    else:
+        n_days = a.slider("Consecutive days to match", 2, 5, 3)
+    follow = b.slider("Days to look ahead", 1, 10 if hourly else 5, 5 if hourly else 2)
+    ends = [d for d in reversed(cd) if cd.index(d) >= n_days - 1]
+    end_day = c.selectbox("Window ends on", ends, format_func=lambda d: f"{d:%a %d %b %Y}"
+                          + (" (latest full day)" if d == cd[-1] else ""))
+    if sessions and max(sessions) != cd[-1]:
+        st.caption(f"{max(sessions):%d %b} is still in progress, so only full sessions are used.")
+    res = pl.match_days(sessions, end_day, n_days, follow, threshold, top)
+    if not res["ok"]:
+        st.info(res["reason"])
+        return
+    ms = res["matches"]
+    qd = res["query_days"]
+    st.markdown(f"Current chart: **{qd[0]:%d %b} to {qd[-1]:%d %b %Y}** ({n_days} sessions, {unit}). "
+                f"**{res['n_above']} of {res['n_compared']} earlier runs** scored {threshold}% or more "
+                "(matches shown never overlap and come from different periods).")
+    if not ms:
+        cl = res["closest"][0] if res["closest"] else None
+        st.info("No earlier run cleared the threshold."
+                + (f" Closest: {cl['start']:%d %b %Y} to {cl['end']:%d %b %Y} at {cl['overall']:.0f}%. "
+                   "Lower the threshold to see it." if cl else ""))
+        return
+    rows = pl.summarize_days(ms, follow)
+    if rows:
+        st.markdown(f"**What followed similar charts** ({len(ms)} matches)")
+        st.dataframe(pd.DataFrame([{
+            "Day after": f"+{r['day']}", "Matches with data": r["n"],
+            "Closed above where the run ended": f"{r['up']} of {r['n']}",
+            "Average move that day": f"{r['avg_step']:+.2f}%",
+            "Average move from run end": f"{r['avg_cum']:+.2f}%",
+            "Range from run end": f"{r['lo_cum']:+.2f}% to {r['hi_cum']:+.2f}%"} for r in rows]),
+            hide_index=True, width="stretch")
+        st.caption("This is what happened after similar-looking charts. It is an average of a few past cases, "
+                   "not a forecast, and individual cases often differ widely.")
+    for m in ms:
+        with st.container(border=True):
+            left, right = st.columns([1, 3])
+            left.markdown(f"**{m['start']:%d %b %Y} to {m['end']:%d %b %Y}**")
+            _scores(left, m)
+            left.metric("Move over the run", _fmt_pct(m["window_change"]))
+            if m["after_step"]:
+                left.caption("Next sessions (close to close): " + " · ".join(
+                    f"+{i + 1}: {v:+.2f}%" for i, v in enumerate(m["after_step"])))
+            else:
+                left.caption("No later sessions yet for this match.")
+            right.plotly_chart(_multiday_fig(res, m), width="stretch")

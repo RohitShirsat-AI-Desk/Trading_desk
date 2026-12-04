@@ -44,3 +44,49 @@ class PatternLogicTests(unittest.TestCase):
         result = pl.match_windows(close, window=26, threshold=75, top=5)
 
         self.assertEqual(result["matches"][0]["start"], close.index[80])
+
+    def test_multiday_match_finds_planted_run_and_returns_following_sessions(self):
+        rng = np.random.default_rng(11)
+        days = pd.bdate_range(end="2026-12-04", periods=30)
+        bars_per_day = 7
+        n_days, follow, planted_start = 3, 2, 5
+        values = np.cumsum(rng.normal(0, 0.04, len(days) * bars_per_day))
+        query_start = len(values) - n_days * bars_per_day
+        values[planted_start * bars_per_day:(planted_start + n_days) * bars_per_day] = (
+            values[query_start:query_start + n_days * bars_per_day]
+        )
+
+        frames = []
+        for i, day in enumerate(days):
+            idx = pd.date_range(f"{day:%Y-%m-%d} 09:15", periods=bars_per_day,
+                                freq="60min", tz="Asia/Kolkata")
+            closes = 25000 * (1 + values[i * bars_per_day:(i + 1) * bars_per_day] / 100)
+            frames.append(pd.DataFrame({"Open": np.r_[25000, closes[:-1]], "Close": closes}, index=idx))
+        sessions = pl.split_sessions(pd.concat(frames))
+
+        result = pl.match_days(sessions, days[-1].date(), n_days, follow, threshold=75)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["bps"], bars_per_day)
+        self.assertEqual(result["matches"][0]["start"], days[planted_start].date())
+        self.assertEqual(len(result["matches"][0]["after_days"]), follow)
+        self.assertEqual(len(result["matches"][0]["full"]), (n_days + follow) * bars_per_day)
+        self.assertEqual(len(pl.summarize_days(result["matches"], follow)), follow)
+
+    def test_multiday_search_ignores_partial_sessions(self):
+        rng = np.random.default_rng(12)
+        days = pd.bdate_range(end="2026-12-04", periods=15)
+        frames = []
+        for day in days:
+            idx = pd.date_range(f"{day:%Y-%m-%d} 09:15", periods=7, freq="60min", tz="Asia/Kolkata")
+            closes = 25000 * (1 + np.cumsum(rng.normal(0, 0.04, len(idx))) / 100)
+            frames.append(pd.DataFrame({"Open": np.r_[25000, closes[:-1]], "Close": closes}, index=idx))
+        sessions = pl.split_sessions(pd.concat(frames))
+        partial_day = (days[-1] + pd.offsets.BDay(1)).date()
+        sessions[partial_day] = sessions[days[-1].date()].iloc[:3]
+
+        complete, bars_per_session = pl.complete_days(sessions)
+
+        self.assertEqual(bars_per_session, 7)
+        self.assertNotIn(partial_day, complete)
+        self.assertEqual(len(complete), len(days))
