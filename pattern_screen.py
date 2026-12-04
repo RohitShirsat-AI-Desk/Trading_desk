@@ -5,12 +5,14 @@ import time
 
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 import nifty_daily_brief as nb
 import pattern_logic as pl
+import pattern_oi as po
 
-BLUE, GREY = "#4C8DFF", "#98A2B3"
+BLUE, GREY, AMBER = "#4C8DFF", "#98A2B3", "#E8B04A"
 KITE_SYMBOL = "NSE:NIFTY 50"
 YAHOO_SYMBOL = "^NSEI"
 
@@ -70,6 +72,60 @@ def load_hourly(_kite, years, bucket):
     return h, "Yahoo Finance", note or "Yahoo keeps about 2 years of 1-hour candles."
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def nifty_futures(_kite):
+    """[(expiry_date, instrument_token)] for the three listed Nifty futures contracts, nearest first."""
+    rows = [i for i in _kite.kite.instruments("NFO")
+            if i.get("name") == "NIFTY" and i.get("instrument_type") == "FUT"]
+    rows.sort(key=lambda r: r["expiry"])
+    return [(pd.Timestamp(r["expiry"]).date(), r["instrument_token"]) for r in rows[:3]]
+
+
+@st.cache_data(ttl=900, show_spinner="Loading futures open interest...")
+def load_oi(_kite, interval, bucket):
+    """Combined near+next-month Nifty futures OI at the given Kite interval."""
+    raw, errs, now = {}, [], dt.datetime.now()
+    for exp, token in nifty_futures(_kite):
+        frames, cur = [], now - dt.timedelta(days=150)
+        while cur < now:
+            nxt = min(cur + dt.timedelta(days=90), now)
+            try:
+                rows = _kite.kite.historical_data(token, cur, nxt, interval, oi=True)
+                if rows:
+                    frames.append(pd.DataFrame(rows))
+            except Exception as e:
+                errs.append(f"{type(e).__name__}: {e}")
+            cur = nxt + dt.timedelta(seconds=1)
+            time.sleep(0.4)
+        if frames:
+            df = pd.concat(frames)
+            if "oi" in df:
+                df.index = pd.to_datetime(df["date"])
+                raw[exp] = pl.to_ist_naive(df[["oi"]])
+    if not raw and errs:
+        raise RuntimeError(errs[0][:200])
+    return po.combine_contracts(raw)
+
+
+def _oi_status(kite_data, interval, bucket):
+    """Load OI for the charts, with a plain-English note when it is unavailable."""
+    if kite_data is None:
+        st.caption("Futures OI needs Zerodha Kite (log in at the top). Showing price only.")
+        return None
+    try:
+        oi_df = load_oi(kite_data, interval, bucket)
+    except Exception as e:
+        st.warning(f"Futures OI could not be loaded ({str(e)[:160]}). Showing price only.")
+        return None
+    if oi_df is None or oi_df.empty:
+        st.caption("Kite returned no futures OI. Showing price only.")
+        return None
+    st.caption(f"Futures OI: Nifty near + next month contracts combined, {oi_df.index[0]:%d %b %Y} to "
+               f"{oi_df.index[-1]:%d %b %Y}. Kite only serves contracts that are still listed, so older matches "
+               "have no OI panel. OI is shown beside the chart and is not used to pick matches.")
+    return oi_df
+
+
 @st.cache_data(ttl=3600, show_spinner="Loading weekly history...")
 def load_weekly(_kite, years, bucket):
     """(weekly Close Series, source_label, note)."""
@@ -91,24 +147,38 @@ def _fmt_pct(v):
     return "n/a" if v is None else f"{v:+.2f}%"
 
 
-def _intraday_fig(res, m):
+def _intraday_fig(res, m, oi_q=None, oi_m=None):
     k = res["k"]
+    has_oi = oi_q is not None or oi_m is not None
     x_all = list(range(len(m["path"])))
-    fig = go.Figure()
+    fig = make_subplots(rows=2 if has_oi else 1, cols=1, shared_xaxes=True,
+                        row_heights=[0.7, 0.3] if has_oi else [1.0], vertical_spacing=0.04)
     fig.add_trace(go.Scatter(x=x_all[:k], y=m["path"][:k], name=f"{m['day']:%d %b %Y}",
-                             line=dict(color=GREY, width=2)))
+                             line=dict(color=GREY, width=2)), row=1, col=1)
     if len(m["path"]) > k:
         fig.add_trace(go.Scatter(x=x_all[k - 1:], y=m["path"][k - 1:], name="Rest of that day",
-                                 line=dict(color=GREY, width=2, dash="dot")))
+                                 line=dict(color=GREY, width=2, dash="dot")), row=1, col=1)
     fig.add_trace(go.Scatter(x=list(range(k)), y=res["query_path"], name=f"{res['query_day']:%d %b %Y}",
-                             line=dict(color=BLUE, width=2.5)))
-    fig.add_vline(x=k - 1, line_dash="dot", line_width=1, line_color=GREY)
-    step = 12
-    ticks = list(range(0, pl.SESSION_BARS + 1, step))
+                             line=dict(color=BLUE, width=2.5)), row=1, col=1)
+    if oi_m is not None:
+        n = len(oi_m["cum"])
+        fig.add_trace(go.Scatter(x=list(range(min(k, n))), y=oi_m["cum"][:k], name="OI change (match)",
+                                 line=dict(color=GREY, width=1.5)), row=2, col=1)
+        if n > k:
+            fig.add_trace(go.Scatter(x=list(range(k - 1, n)), y=oi_m["cum"][k - 1:], showlegend=False,
+                                     line=dict(color=GREY, width=1.5, dash="dot")), row=2, col=1)
+    if oi_q is not None:
+        fig.add_trace(go.Scatter(x=list(range(len(oi_q["cum"]))), y=oi_q["cum"], name="OI change (current)",
+                                 line=dict(color=AMBER, width=2)), row=2, col=1)
+    fig.add_vline(x=k - 1, line_dash="dot", line_width=1, line_color=GREY, row="all", col="all")
+    ticks = list(range(0, pl.SESSION_BARS + 1, 12))
     labels = [(dt.datetime(2000, 1, 1, 9, 15) + dt.timedelta(minutes=5 * t)).strftime("%H:%M") for t in ticks]
     fig.update_xaxes(tickmode="array", tickvals=ticks, ticktext=labels)
-    fig.update_yaxes(title="% from open")
-    fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h"))
+    fig.update_yaxes(title="% from open", row=1, col=1)
+    if has_oi:
+        fig.update_yaxes(title="OI change (lakh)", row=2, col=1)
+    fig.update_layout(height=420 if has_oi else 300, margin=dict(l=10, r=10, t=10, b=10),
+                      legend=dict(orientation="h"))
     return fig
 
 
@@ -134,6 +204,23 @@ def _scores(col, m):
     col.caption(f"Shape {m['shape']:.0f}% · Size {m['size']:.0f}%")
 
 
+def _oi_at(o, i):
+    """(change in lakh, change %) at bar index i of an OI dict from pattern_oi.window_oi."""
+    chg = float(o["cum"][min(i, len(o["cum"]) - 1)])
+    return chg, (chg / o["start"] * 100.0 if o["start"] else 0.0)
+
+
+def _oi_caption(col, o, i, price_pct):
+    if o is None:
+        col.caption("No futures OI for these dates.")
+        return
+    chg, pct = _oi_at(o, i)
+    col.metric("Futures OI change", f"{chg:+.1f} lakh", f"{pct:+.2f}%", delta_color="off")
+    reading = po.reading(price_pct, pct)
+    if reading:
+        col.caption(f"{reading}. A description of what happened, not a signal.")
+
+
 def render_pattern_match(kite_data):
     st.subheader("Pattern match")
     st.caption("Finds older Nifty charts that look like the current one, then shows what that older chart did "
@@ -152,18 +239,22 @@ def render_pattern_match(kite_data):
     threshold = c1.slider("Minimum similarity %", 50, 95, 75, 1)
     top = c2.slider("Max matches to show", 1, 10, 5)
     bucket = dt.datetime.now(nb.IST).strftime("%Y%m%d%H")
+    show_oi = st.checkbox("Show Nifty futures open interest (OI) under the charts (needs Zerodha Kite)", True)
     if mode.startswith("1 day"):
         years = c3.slider("History to search (years, Kite only)", 1, 5, 2)
-        _intraday_tab(kite_data, years, threshold, top, bucket)
+        _intraday_tab(kite_data, years, threshold, top, bucket, show_oi)
     elif mode.startswith(("3 days", "1 week")):
         years = c3.slider("History to search (years, Kite only)", 1, 5, 2)
-        _multiday_tab(kite_data, years, threshold, top, bucket, hourly=mode.startswith("1 week"))
+        _multiday_tab(kite_data, years, threshold, top, bucket, show_oi, hourly=mode.startswith("1 week"))
     else:
         years = c3.slider("History to search (years, Kite only)", 5, 20, 15)
+        if show_oi:
+            st.caption("Weekly-bar mode has no OI panel: Kite does not provide OI for expired contracts, so "
+                       "years of weekly futures OI cannot be built from it.")
         _weekly_tab(kite_data, years, threshold, top, bucket)
 
 
-def _intraday_tab(kite_data, years, threshold, top, bucket):
+def _intraday_tab(kite_data, years, threshold, top, bucket, show_oi=False):
     try:
         df, src, note = load_intraday(kite_data, years, bucket)
     except Exception as e:
@@ -203,11 +294,12 @@ def _intraday_tab(kite_data, years, threshold, top, bucket):
     if not res["ok"]:
         st.info(res["reason"])
         return
-    baseline = pl.baseline_forward_days(sessions, 1) if res["k"] >= pl.SESSION_BARS else None
-    _show_intraday(res, threshold, baseline)
+    oi_df = _oi_status(kite_data, "5minute", bucket) if show_oi else None
+    _show_intraday(res, threshold, pl.baseline_forward_days(sessions, 1)
+                   if res["k"] >= pl.SESSION_BARS else None, sessions, oi_df)
 
 
-def _show_intraday(res, threshold, baseline=None):
+def _show_intraday(res, threshold, baseline=None, sessions=None, oi_df=None):
     ms = res["matches"]
     st.markdown(f"**{res['n_above']} of {res['n_compared']} earlier sessions** scored {threshold}% or more.")
     if not ms:
@@ -217,6 +309,11 @@ def _show_intraday(res, threshold, baseline=None):
                    if cl else ""))
         return
     whole = res["k"] >= pl.SESSION_BARS
+    oi_q = po.window_oi(oi_df, sessions, [res["query_day"]], limit=res["k"]) if oi_df is not None else None
+    if oi_q is not None:
+        chg, pct = _oi_at(oi_q, res["k"] - 1)
+        st.caption(f"Current chart: futures OI {chg:+.1f} lakh ({pct:+.2f}%). "
+                   + (po.reading(float(res["query_path"][-1]), pct) or ""))
     s = pl.summarize_after(ms, "next_day_change" if whole else "rest_of_day")
     if s:
         when = "the next session" if whole else "the rest of that day"
@@ -225,6 +322,7 @@ def _show_intraday(res, threshold, baseline=None):
     for m in ms:
         with st.container(border=True):
             left, right = st.columns([1, 3])
+            oi_m = po.window_oi(oi_df, sessions, [m["day"]]) if oi_df is not None else None
             left.markdown(f"**{m['day']:%A, %d %b %Y}**")
             _scores(left, m)
             if whole:
@@ -233,7 +331,9 @@ def _show_intraday(res, threshold, baseline=None):
             else:
                 left.metric("Move so far", _fmt_pct(m["move_so_far"]))
                 left.metric("Rest of that day", _fmt_pct(m["rest_of_day"]))
-            right.plotly_chart(_intraday_fig(res, m), width="stretch")
+            if oi_df is not None:
+                _oi_caption(left, oi_m, res["k"] - 1, m["move_so_far"])
+            right.plotly_chart(_intraday_fig(res, m, oi_q, oi_m), width="stretch")
     _outlook_box("1-day pattern", [
         ("by the next session" if whole else "by the end of that day",
          [m["next_day_change"] if whole else m["rest_of_day"] for m in ms], baseline)
@@ -287,29 +387,45 @@ def _weekly_tab(kite_data, years, threshold, top, bucket):
     ])
 
 
-def _multiday_fig(res, m):
+def _multiday_fig(res, m, oi_q=None, oi_m=None):
     bps, n = res["bps"], res["n_days"]
     w = n * bps
-    fig = go.Figure()
+    has_oi = oi_q is not None or oi_m is not None
+    fig = make_subplots(rows=2 if has_oi else 1, cols=1, shared_xaxes=True,
+                        row_heights=[0.7, 0.3] if has_oi else [1.0], vertical_spacing=0.04)
     fig.add_trace(go.Scatter(x=list(range(w)), y=m["path"], name=f"{m['start']:%d %b %Y} to {m['end']:%d %b %Y}",
-                             line=dict(color=GREY, width=2)))
+                             line=dict(color=GREY, width=2)), row=1, col=1)
     if len(m["full"]) > w:
         fig.add_trace(go.Scatter(x=list(range(w - 1, len(m["full"]))), y=m["full"][w - 1:],
-                                 name="Days that followed", line=dict(color=GREY, width=2, dash="dot")))
+                                 name="Days that followed", line=dict(color=GREY, width=2, dash="dot")),
+                      row=1, col=1)
     fig.add_trace(go.Scatter(x=list(range(w)), y=res["query_path"], name="Current chart",
-                             line=dict(color=BLUE, width=2.5)))
+                             line=dict(color=BLUE, width=2.5)), row=1, col=1)
+    if oi_m is not None:
+        c = oi_m["cum"]
+        fig.add_trace(go.Scatter(x=list(range(min(w, len(c)))), y=c[:w], name="OI change (match)",
+                                 line=dict(color=GREY, width=1.5)), row=2, col=1)
+        if len(c) > w:
+            fig.add_trace(go.Scatter(x=list(range(w - 1, len(c))), y=c[w - 1:], showlegend=False,
+                                     line=dict(color=GREY, width=1.5, dash="dot")), row=2, col=1)
+    if oi_q is not None:
+        fig.add_trace(go.Scatter(x=list(range(len(oi_q["cum"]))), y=oi_q["cum"], name="OI change (current)",
+                                 line=dict(color=AMBER, width=2)), row=2, col=1)
     total_days = n + len(m["after_days"])
     for d in range(1, total_days):
         fig.add_vline(x=d * bps - 0.5, line_dash="dot", line_width=1,
-                      line_color=BLUE if d == n else "rgba(152,162,179,0.4)")
+                      line_color=BLUE if d == n else "rgba(152,162,179,0.4)", row="all", col="all")
     labels = [f"Day {d + 1}" if d < n else f"+{d - n + 1}" for d in range(total_days)]
     fig.update_xaxes(tickmode="array", tickvals=[d * bps + bps / 2 for d in range(total_days)], ticktext=labels)
-    fig.update_yaxes(title="% from first open")
-    fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h"))
+    fig.update_yaxes(title="% from first open", row=1, col=1)
+    if has_oi:
+        fig.update_yaxes(title="OI change (lakh)", row=2, col=1)
+    fig.update_layout(height=440 if has_oi else 320, margin=dict(l=10, r=10, t=10, b=10),
+                      legend=dict(orientation="h"))
     return fig
 
 
-def _multiday_tab(kite_data, years, threshold, top, bucket, hourly):
+def _multiday_tab(kite_data, years, threshold, top, bucket, show_oi, hourly):
     loader = load_hourly if hourly else load_intraday
     try:
         df, src, note = loader(kite_data, years, bucket)
@@ -343,6 +459,12 @@ def _multiday_tab(kite_data, years, threshold, top, bucket, hourly):
         return
     ms = res["matches"]
     qd = res["query_days"]
+    oi_df = _oi_status(kite_data, "60minute" if hourly else "5minute", bucket) if show_oi else None
+    oi_q = po.window_oi(oi_df, sessions, qd) if oi_df is not None else None
+    if oi_q is not None:
+        chg, pct = _oi_at(oi_q, len(oi_q["cum"]) - 1)
+        st.caption(f"Current chart: futures OI {chg:+.1f} lakh ({pct:+.2f}%). "
+                   + (po.reading(float(res["query_path"][-1]), pct) or ""))
     st.markdown(f"Current chart: **{qd[0]:%d %b} to {qd[-1]:%d %b %Y}** ({n_days} sessions, {unit}). "
                 f"**{res['n_above']} of {res['n_compared']} earlier runs** scored {threshold}% or more "
                 "(matches shown never overlap and come from different periods).")
@@ -367,15 +489,19 @@ def _multiday_tab(kite_data, years, threshold, top, bucket, hourly):
     for m in ms:
         with st.container(border=True):
             left, right = st.columns([1, 3])
+            oi_m = po.window_oi_with_after(oi_df, sessions, m["days"], m["after_days"]) \
+                if oi_df is not None else None
             left.markdown(f"**{m['start']:%d %b %Y} to {m['end']:%d %b %Y}**")
             _scores(left, m)
             left.metric("Move over the run", _fmt_pct(m["window_change"]))
+            if oi_df is not None:
+                _oi_caption(left, oi_m, n_days * res["bps"] - 1, m["window_change"])
             if m["after_step"]:
                 left.caption("Next sessions (close to close): " + " · ".join(
                     f"+{i + 1}: {v:+.2f}%" for i, v in enumerate(m["after_step"])))
             else:
                 left.caption("No later sessions yet for this match.")
-            right.plotly_chart(_multiday_fig(res, m), width="stretch")
+            right.plotly_chart(_multiday_fig(res, m, oi_q, oi_m), width="stretch")
     label = ("over the next week (5 sessions)" if follow == 5 else
              f"over the next {follow} session{'s' if follow > 1 else ''}")
     _outlook_box("1-week pattern" if hourly else f"{n_days}-day pattern", [
