@@ -51,3 +51,18 @@ def suggestion(label, guard):
     if label == "MODERATE CAUTION":
         return f"Suggested: half size, max {mtc} trades."
     return f"Suggested: quarter size or sit out; if you trade, max {min(mtc, 2)} trades."
+
+
+def manual_fii_dict(m, today, max_age_days=4):
+    """Turn manually entered FII/DII flows into the same shape the NSE fetch returns.
+    Returns None if nothing usable or the entry is older than max_age_days."""
+    if not m:
+        return None
+    try:
+        d = dt.date.fromisoformat(m["date"])
+        if (today - d).days > max_age_days or d > today:
+            return None
+        label = f"{d:%d-%b-%Y}"
+        return {"FII/FPI": {"date": label, "net": float(m["fii"])}, "DII": {"date": label, "net": float(m["dii"])}}
+    except (KeyError, TypeError, ValueError):
+        return None

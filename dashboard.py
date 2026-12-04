@@ -24,8 +24,21 @@ def get_market():
 
 
 @st.cache_data(ttl=600)
-def get_fii():
+def get_fii_live():
     return nb.fii_dii()
+
+
+@st.cache_data(ttl=60)
+def _manual_raw():
+    try:
+        return get_store().setting_get("fii_dii_manual", None)
+    except Exception:
+        return None
+
+
+def get_fii():
+    """NSE data when reachable, otherwise the flows you entered by hand (up to 4 days old)."""
+    return get_fii_live() or tl.manual_fii_dict(_manual_raw(), dt.datetime.now(nb.IST).date())
 
 
 @st.cache_data(ttl=600)
@@ -50,12 +63,7 @@ def token_store():
 def gate():
     """Password gate. Kite data must not be shown to other people, so keep this private."""
     pw = secret("APP_PASSWORD")
-    if not pw:
-        if secret("KITE_API_KEY") or secret("KITE_API_SECRET"):
-            st.error("Set APP_PASSWORD before configuring Zerodha Kite credentials.")
-            st.stop()
-        return
-    if st.session_state.get("authed"):
+    if not pw or st.session_state.get("authed"):
         return
     entered = st.text_input("Password", type="password")
     if entered and entered == pw:
@@ -182,7 +190,7 @@ def dashboard():
         if tech:
             st.write(f"Last session: {tech['date']}  |  H {tech['H']:,.0f}  L {tech['L']:,.0f}  C {tech['C']:,.0f}")
             lv = pd.DataFrame([{k: round(tech[k]) for k in ("S2", "S1", "pivot", "R1", "R2")}])
-            st.dataframe(lv, hide_index=True, width="stretch")
+            st.dataframe(lv, hide_index=True, use_container_width=True)
             st.write(f"20DMA {tech['dma20']:,.0f} | 50DMA {tech['dma50']:,.0f} | "
                      f"200DMA {tech['dma200']:,.0f} | RSI(14) {tech['rsi']:.0f}")
             st.write(f"5-day range {tech['wk_low']:,.0f} to {tech['wk_high']:,.0f} | "
@@ -190,13 +198,33 @@ def dashboard():
             st.write(f"**Trend:** {tech['trend']}")
         else:
             st.info("Technical data unavailable right now.")
+        live = get_fii_live()
         if fii:
             st.subheader("FII / DII net flows (Rs crore)")
             st.dataframe(pd.DataFrame([{"Category": k, "Date": v["date"], "Net": v["net"]}
                                        for k, v in fii.items()]),
-                         hide_index=True, width="stretch")
+                         hide_index=True, use_container_width=True)
+            if not live:
+                st.caption("Entered by hand: NSE can't be reached from this server.")
         else:
-            st.info("FII/DII data unavailable (NSE often blocks cloud servers). Check nseindia.com.")
+            st.info("FII/DII data unavailable (NSE often blocks cloud servers). Enter the latest numbers below, "
+                    "or check nseindia.com.")
+        if not live:
+            with st.expander("Enter FII/DII net flows by hand"):
+                with st.form("fii_manual"):
+                    c1, c2, c3 = st.columns(3)
+                    fd = c1.date_input("Date of the data", dt.datetime.now(nb.IST).date())
+                    fv = c2.number_input("FII/FPI net (₹ crore, negative = selling)", value=0.0, step=100.0, format="%.2f")
+                    dv = c3.number_input("DII net (₹ crore)", value=0.0, step=100.0, format="%.2f")
+                    if st.form_submit_button("Save"):
+                        try:
+                            get_store().setting_set("fii_dii_manual", {"date": fd.isoformat(), "fii": fv, "dii": dv})
+                            _manual_raw.clear()
+                            st.rerun()
+                        except Exception as ex:
+                            st.error(f"Could not save: {ex}")
+                st.caption("Take the net figures from NSE's FII/DII page or a market report. Used for up to 4 days, "
+                           "then the section asks for fresh numbers.")
 
     with t3:
         hot = [n for n in news if n["hot"]][:20]
@@ -211,7 +239,7 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Build v13 · Light or dark: ⋮ menu (top right) → Settings → Theme")
+st.caption("Build v14 · Light or dark: ⋮ menu (top right) → Settings → Theme")
 gate()
 setup_kite()
 if st.button("🔄 Refresh now"):
