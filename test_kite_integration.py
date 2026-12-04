@@ -98,11 +98,13 @@ class KiteIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(tech)
 
     def test_chain_excludes_expired_contracts_and_computes_levels(self):
-        chain, spot, source = options.get_chain(KiteData(FakeKite()))
+        fake = FakeKite()
+        chain, spot, source = options.get_chain(KiteData(fake))
         self.assertEqual(source, "Zerodha Kite")
         self.assertEqual(spot, 22500)
-        self.assertNotIn("EXPIRED", chain["tradingsymbol"].tolist())
-        self.assertEqual(chain["expiry"].nunique(), 2)
+        expected_expiry = min(item["expiry"] for item in fake.contracts
+                              if item["expiry"] >= dt.datetime.now(IST).date())
+        self.assertEqual(chain["expiry"].unique().tolist(), [expected_expiry])
 
         levels = options.levels(chain[chain["expiry"] == chain["expiry"].min()], spot)
         self.assertEqual(levels["call_wall"], 22500)

@@ -2,6 +2,7 @@ yfinance
 feedparser
 requests
 pandas
+numpy
 tzdata
 streamlit
 plotly

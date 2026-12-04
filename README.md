@@ -2,10 +2,11 @@
 
 ## Run locally
 
-The integrated Streamlit dashboard includes live market data, charts, a trade
-log, a daily journal, and trading tools. It uses Yahoo Finance for market data
-and SQLite for local storage by default. Streamlit's app theme is configured
-for dark mode in `.streamlit/config.toml`.
+The integrated Streamlit dashboard includes live market data, charts, an
+options chain and strategy lab, a trade log, a daily journal, and trading
+insights. It uses Yahoo Finance for market data and SQLite for local storage by
+default. Streamlit's app theme is configured for dark mode in
+`.streamlit/config.toml`.
 
 ```bash
 python -m venv .venv
@@ -39,9 +40,9 @@ For persistent cloud storage:
    configured. The app uses one shared journal identity, so keep access private.
 4. To enable Zerodha data, also set `KITE_API_KEY` and `KITE_API_SECRET` in
    Secrets. Register the Streamlit app URL as the redirect URL in your Kite
-   Connect app settings. Kite login is required each trading day; without Kite
-   credentials, market data and charts use Yahoo Finance and option-chain
-   levels are disabled.
+   Connect app settings. Kite login is required each trading day. Without Kite
+   credentials, market data and charts use Yahoo Finance; the options lab tries
+   NSE's public option-chain endpoint, which may be blocked from cloud servers.
 5. Deploy this repository to Streamlit Community Cloud and set the app's main
    file to `dashboard.py`.
 

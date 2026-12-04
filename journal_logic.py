@@ -18,6 +18,11 @@ def enrich(trades):
     df["caution"] = ctx.apply(lambda c: c.get("caution") or "n/a")
     df["weekday"] = df["date"].dt.day_name()
     df["override"] = ctx.apply(lambda c: bool(c.get("gate_override")))
+    con = ctx.apply(lambda c: c.get("contract") or {})
+    df["itype"] = con.apply(lambda c: c.get("type") or "Unspecified")
+    df["vix"] = pd.to_numeric(ctx.apply(lambda c: c.get("vix")), errors="coerce")
+    df["strategy"] = ctx.apply(lambda c: (str(c.get("strategy") or "")).strip() or "none")
+    df["underlying"] = con.apply(lambda c: c.get("underlying") or "n/a")
     df["setup"] = df["setup"].fillna("n/a")
     df["mistake"] = df["mistake"].fillna("None")
     return df
@@ -69,3 +74,31 @@ def group_table(df, col):
                            win_rate=("pnl", lambda s: (s > 0).mean() * 100),
                            total_pnl=("pnl", "sum"), avg_r=("r", "mean")).round(2)
     return g.sort_values("total_pnl", ascending=False)
+
+
+def strategy_table(df):
+    """Multi-leg strategies: legs logged with the same strategy tag, combined."""
+    if df is None or df.empty or "strategy" not in df:
+        return pd.DataFrame()
+    s = df[df["strategy"] != "none"]
+    if s.empty:
+        return pd.DataFrame()
+    return s.groupby("strategy").agg(legs=("instrument", "size"),
+                                     open_legs=("status", lambda x: int((x == "Open").sum())),
+                                     total_pnl=("pnl", "sum")).round(2)
+
+
+def discipline_curves(df):
+    """Actual equity curve vs a curve that skips every trade tagged as a mistake or gate override.
+    Returns (DataFrame[n, date, actual, disciplined], summary) or None."""
+    c = closed(df)
+    if c.empty:
+        return None
+    c = c.sort_values(["date", "id"] if "id" in c else ["date"]).reset_index(drop=True)
+    broke = c["mistake"].ne("None")
+    if "override" in c:
+        broke = broke | c["override"]
+    out = pd.DataFrame({"n": range(1, len(c) + 1), "date": c["date"],
+                        "actual": c["pnl"].cumsum(), "disciplined": c["pnl"].where(~broke, 0.0).cumsum()})
+    return out, {"n": int(len(c)), "n_broke": int(broke.sum()), "pnl_broke": float(c.loc[broke, "pnl"].sum()),
+                 "gap": float(out["disciplined"].iloc[-1] - out["actual"].iloc[-1])}

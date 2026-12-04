@@ -9,10 +9,11 @@ import streamlit as st
 
 import nifty_daily_brief as nb
 import desk_ui as ui
+import options_lab as olab
 import journal_logic as jl
-import storage
 import today_logic as tl
 import today_screen as ts
+import storage
 
 st.set_page_config(page_title="Nifty Pre-Trade Dashboard", page_icon="📈", layout="wide")
 
@@ -69,33 +70,26 @@ def setup_kite():
     """Zerodha daily login: Kite tokens expire every day, so log in once each morning."""
     api_key, api_secret = secret("KITE_API_KEY"), secret("KITE_API_SECRET")
     if not (api_key and api_secret):
-        nb.KITE = None
-        nb.LAST_KITE_ERROR = None
-        if api_key or api_secret:
-            st.warning("Set both KITE_API_KEY and KITE_API_SECRET to enable Zerodha Kite.")
         return  # Kite not configured: Yahoo Finance is used
     from kiteconnect import KiteConnect
     from kite_source import KiteData
     store = token_store()
     today = dt.datetime.now(nb.IST).date().isoformat()
     rt = st.query_params.get("request_token")
-    if rt:
+    if rt and store.get("date") != today:
         try:
-            if store.get("date") != today:
-                sess = KiteConnect(api_key=api_key).generate_session(rt, api_secret=api_secret)
-                store.update(date=today, token=sess["access_token"])
-                st.cache_data.clear()
+            sess = KiteConnect(api_key=api_key).generate_session(rt, api_secret=api_secret)
+            store.update(date=today, token=sess["access_token"])
+            st.cache_data.clear()
         except Exception as e:
             st.error(f"Zerodha login failed: {e}")
-        finally:
-            st.query_params.clear()
+        st.query_params.clear()
     if store.get("date") == today and store.get("token"):
         k = KiteConnect(api_key=api_key)
         k.set_access_token(store["token"])
         nb.KITE = KiteData(k)
         return
     nb.KITE = None
-    nb.LAST_KITE_ERROR = None
     st.warning("Not logged in to Zerodha yet. Showing Yahoo Finance data. "
                "Log in once per day to switch to Kite data.")
     st.link_button("Log in to Zerodha", KiteConnect(api_key=api_key).login_url())
@@ -217,7 +211,7 @@ def dashboard():
 
 
 st.title("📈 Nifty 50 Pre-Trade Dashboard")
-st.caption("Build v9 - dashboard.py (pivot methods, option-chain levels)")
+st.caption("Build v13 · Light or dark: ⋮ menu (top right) → Settings → Theme")
 gate()
 setup_kite()
 if st.button("🔄 Refresh now"):
@@ -236,23 +230,24 @@ except Exception as ex:
     st.warning(f"Trade log unavailable: {ex}")
 try:
     saved_journal = store.journal_get(today_iso)
-except Exception as ex:
+except Exception:
     saved_journal = {}
-    st.warning(f"Today's journal unavailable: {ex}")
 flags = nb.build_flags(market[0], market[1], fii, now.date(), events)
 label = nb.caution_level(flags)[0]
 status = tl.compute_status(trades_df, (saved_journal or {}).get("checklist", {}), guard, label,
                            today_iso, len(nb.MANUAL_PRETRADE))
 
 ts.live_ticker(market[1].get("USD/INR"))
-tab_today, tab_mkt, tab_chart, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
-    ["🏠 Today", "📊 Market", "📈 Chart", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
+tab_today, tab_mkt, tab_chart, tab_opt, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
+    ["🏠 Today", "📊 Market", "📈 Chart", "🧮 Options", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
 with tab_today:
     ts.render_today(store, market, fii, events, status, trades_df, saved_journal, flags, label, now)
 with tab_mkt:
     dashboard()
 with tab_chart:
     ui.render_chart(market[3])
+with tab_opt:
+    olab.render_options_lab(store, float((market[0].get("Nifty 50") or {}).get("last") or 25000.0))
 with tab_log:
     ui.render_trade_log(store, trade_context, status)
 with tab_ins:
