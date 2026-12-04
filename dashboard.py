@@ -10,6 +10,7 @@ import streamlit as st
 import nifty_daily_brief as nb
 import desk_ui as ui
 import options_lab as olab
+import pattern_screen as pscreen
 import journal_logic as jl
 import today_logic as tl
 import today_screen as ts
@@ -266,14 +267,16 @@ status = tl.compute_status(trades_df, (saved_journal or {}).get("checklist", {})
                            today_iso, len(nb.MANUAL_PRETRADE))
 
 ts.live_ticker(market[1].get("USD/INR"))
-tab_today, tab_mkt, tab_chart, tab_opt, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
-    ["🏠 Today", "📊 Market", "📈 Chart", "🧮 Options", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
+tab_today, tab_mkt, tab_chart, tab_pat, tab_opt, tab_log, tab_ins, tab_jr, tab_tools = st.tabs(
+    ["🏠 Today", "📊 Market", "📈 Chart", "🔎 Pattern match", "🧮 Options", "📝 Trade log", "🔍 Insights", "📓 Journal", "🧰 Tools"])
 with tab_today:
     ts.render_today(store, market, fii, events, status, trades_df, saved_journal, flags, label, now)
 with tab_mkt:
     dashboard()
 with tab_chart:
     ui.render_chart(market[3])
+with tab_pat:
+    pscreen.render_pattern_match(nb.KITE)
 with tab_opt:
     olab.render_options_lab(store, float((market[0].get("Nifty 50") or {}).get("last") or 25000.0))
 with tab_log:
