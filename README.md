@@ -3,10 +3,11 @@
 ## Run locally
 
 The integrated Streamlit dashboard includes live market data, charts, a
-historical pattern-matching view, an options chain and strategy lab, a trade
-log, a daily journal, and trading insights. It uses Yahoo Finance for market
-data and SQLite for local storage by default. Streamlit's app theme is
-configured for dark mode in `.streamlit/config.toml`.
+historical pattern-matching view with sample-size and baseline context, an
+options chain and strategy lab, a trade log, a daily journal, and trading
+insights. It uses Yahoo Finance for market data and SQLite for local storage by
+default. Streamlit's app theme is configured for dark mode in
+`.streamlit/config.toml`.
 
 ```bash
 python -m venv .venv

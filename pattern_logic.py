@@ -299,7 +299,8 @@ def match_days(sessions, end_day, n_days=3, follow=2, threshold=75.0, top=5):
 
 
 def summarize_days(matches, follow):
-    """Per look-ahead day, summarize the historical close-to-close moves."""
+    """Per look-ahead day: how many matches had data, how many closed above the end of the run,
+    and the average close-to-close move that day. Describes the past only."""
     rows = []
     for i in range(follow):
         steps = [m["after_step"][i] for m in matches if len(m["after_step"]) > i]
@@ -310,3 +311,71 @@ def summarize_days(matches, follow):
                      "avg_step": float(np.mean(steps)), "avg_cum": float(np.mean(cums)),
                      "lo_cum": float(min(cums)), "hi_cum": float(max(cums))})
     return rows
+
+
+def baseline_forward_days(sessions, follow):
+    """Change over the next `follow` full sessions, for every full session (the usual rate)."""
+    cd, bps = complete_days(sessions)
+    alld = sorted(sessions)
+    pos = {d: i for i, d in enumerate(alld)}
+    out = []
+    for day in cd:
+        p, last = pos[day], day
+        for _ in range(follow):
+            if p + 1 >= len(alld):
+                break
+            next_day = alld[p + 1]
+            if len(sessions[next_day]) != bps or (next_day - last).days > MAX_CALENDAR_GAP:
+                break
+            p, last = p + 1, next_day
+        else:
+            out.append(
+                (float(sessions[alld[p]]["Close"].iloc[-1])
+                 / float(sessions[day]["Close"].iloc[-1]) - 1) * 100
+            )
+    return out
+
+
+def baseline_forward_bars(close, bars):
+    """Change over the next `bars` bars for every bar of a weekly (or other) close series."""
+    c = close.dropna()
+    return list(((c.shift(-bars) / c - 1) * 100).dropna())
+
+
+def outlook(outcomes, baseline=None):
+    """Summarize what followed historical matches relative to the usual rate, not as a forecast."""
+    values = np.asarray([x for x in outcomes if x is not None and np.isfinite(x)], dtype=float)
+    n = len(values)
+    if n == 0:
+        return None
+    up = int((values > 0).sum())
+    result = {
+        "n": n,
+        "up": up,
+        "share_up": up / n,
+        "median": float(np.median(values)),
+        "mean": float(values.mean()),
+        "lo": float(values.min()),
+        "hi": float(values.max()),
+        "q25": float(np.percentile(values, 25)) if n >= 4 else None,
+        "q75": float(np.percentile(values, 75)) if n >= 4 else None,
+    }
+    result["confidence"] = (
+        "Very low (fewer than 5 cases)" if n < 5
+        else "Low (5 to 9 cases)" if n < 10
+        else "Moderate (10 or more cases)"
+    )
+    base_values = baseline if baseline is not None else []
+    base = np.asarray([x for x in base_values if x is not None and np.isfinite(x)], dtype=float)
+    result["base_n"] = len(base)
+    result["base_up"] = float((base > 0).mean()) if len(base) else None
+    result["base_median"] = float(np.median(base)) if len(base) else None
+    if n < 5 or result["base_up"] is None:
+        result["lean"] = "unclear"
+    elif result["share_up"] - result["base_up"] >= 0.2:
+        result["lean"] = "higher"
+    elif result["base_up"] - result["share_up"] >= 0.2:
+        result["lean"] = "lower"
+    else:
+        result["lean"] = "similar"
+    return result

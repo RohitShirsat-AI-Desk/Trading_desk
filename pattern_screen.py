@@ -203,10 +203,11 @@ def _intraday_tab(kite_data, years, threshold, top, bucket):
     if not res["ok"]:
         st.info(res["reason"])
         return
-    _show_intraday(res, threshold)
+    baseline = pl.baseline_forward_days(sessions, 1) if res["k"] >= pl.SESSION_BARS else None
+    _show_intraday(res, threshold, baseline)
 
 
-def _show_intraday(res, threshold):
+def _show_intraday(res, threshold, baseline=None):
     ms = res["matches"]
     st.markdown(f"**{res['n_above']} of {res['n_compared']} earlier sessions** scored {threshold}% or more.")
     if not ms:
@@ -233,6 +234,10 @@ def _show_intraday(res, threshold):
                 left.metric("Move so far", _fmt_pct(m["move_so_far"]))
                 left.metric("Rest of that day", _fmt_pct(m["rest_of_day"]))
             right.plotly_chart(_intraday_fig(res, m), width="stretch")
+    _outlook_box("1-day pattern", [
+        ("by the next session" if whole else "by the end of that day",
+         [m["next_day_change"] if whole else m["rest_of_day"] for m in ms], baseline)
+    ])
 
 
 def _weekly_tab(kite_data, years, threshold, top, bucket):
@@ -274,6 +279,12 @@ def _weekly_tab(kite_data, years, threshold, top, bucket):
             left.metric(f"Next {m['after_bars']} weeks" if m["after_bars"] else "Next weeks",
                         _fmt_pct(m["after_change"]) if m["after_bars"] else "not yet")
             right.plotly_chart(_weekly_fig(res, m), width="stretch")
+    full = [m["after_change"] for m in ms if m["after_bars"] == horizon]
+    _outlook_box("Weekly pattern", [
+        ("over the next week", [m["after"][1] for m in ms if m["after_bars"] >= 1],
+         pl.baseline_forward_bars(close, 1)),
+        (f"over the next {horizon} weeks", full, pl.baseline_forward_bars(close, horizon)),
+    ])
 
 
 def _multiday_fig(res, m):
@@ -365,3 +376,61 @@ def _multiday_tab(kite_data, years, threshold, top, bucket, hourly):
             else:
                 left.caption("No later sessions yet for this match.")
             right.plotly_chart(_multiday_fig(res, m), width="stretch")
+    label = ("over the next week (5 sessions)" if follow == 5 else
+             f"over the next {follow} session{'s' if follow > 1 else ''}")
+    _outlook_box("1-week pattern" if hourly else f"{n_days}-day pattern", [
+        (label, [m["after_cum"][follow - 1] for m in ms if len(m["after_cum"]) >= follow],
+         pl.baseline_forward_days(sessions, follow))
+    ])
+
+
+DISCLAIMER = (
+    "**For educational purposes only. This is not investment advice, a recommendation or a prediction "
+    "to buy, sell or hold anything.** It only shows what happened after charts that looked similar. "
+    "Similar-looking charts often end differently, and markets are shaped by news and events that no chart "
+    "contains. Futures and options can lose more than you put in."
+)
+
+
+def _outlook_box(title, rows):
+    """Render historical outcomes beside a baseline, with explicit sample-size context."""
+    blocks = [(label, pl.outlook(outcomes, baseline))
+              for label, outcomes, baseline in rows]
+    blocks = [(label, result) for label, result in blocks if result]
+    st.divider()
+    st.subheader("Summary and pattern-based outlook")
+    with st.container(border=True):
+        if not blocks:
+            st.write("No outlook: there were no matches with later data to look at.")
+        for label, result in blocks:
+            st.markdown(f"**{title}: {label}**")
+            metrics = st.columns(4)
+            metrics[0].metric("Similar charts", result["n"])
+            metrics[1].metric("Closed higher", f"{result['up']} of {result['n']}")
+            metrics[2].metric("Median move", _fmt_pct(result["median"]))
+            move_range = (
+                f"{result['q25']:+.2f}% to {result['q75']:+.2f}%"
+                if result["q25"] is not None
+                else f"{result['lo']:+.2f}% to {result['hi']:+.2f}%"
+            )
+            metrics[3].metric(
+                "Middle half of cases" if result["q25"] is not None else "Range of cases",
+                move_range,
+            )
+            baseline_text = (
+                f"Across {result['base_n']} comparable periods, "
+                f"{result['base_up'] * 100:.0f}% closed higher. "
+                if result["base_up"] is not None else ""
+            )
+            lean_text = {
+                "higher": "Matches leaned higher than that usual rate.",
+                "lower": "Matches leaned lower than that usual rate.",
+                "similar": "Matches did not differ clearly from that usual rate.",
+                "unclear": "The sample is too small to compare with the usual rate.",
+            }[result["lean"]]
+            st.write(
+                f"Of {result['n']} similar charts, {result['up']} ended higher {label} "
+                f"(median move {result['median']:+.2f}%). {baseline_text}{lean_text} "
+                f"Confidence in any pattern: **{result['confidence']}**."
+            )
+        st.caption(DISCLAIMER)

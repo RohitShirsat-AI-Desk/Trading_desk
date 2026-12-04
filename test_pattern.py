@@ -90,3 +90,28 @@ class PatternLogicTests(unittest.TestCase):
         self.assertEqual(bars_per_session, 7)
         self.assertNotIn(partial_day, complete)
         self.assertEqual(len(complete), len(days))
+
+    def test_outlook_compares_matches_with_baseline_and_marks_small_samples_unclear(self):
+        result = pl.outlook([1.0, 2.0, -0.5, 1.5, 0.7], [1, -1, 1, -1, 1, -1, 1, -1, 1, -1])
+
+        self.assertEqual(result["n"], 5)
+        self.assertEqual(result["up"], 4)
+        self.assertEqual(result["lean"], "higher")
+        self.assertEqual(result["confidence"], "Low (5 to 9 cases)")
+        self.assertEqual(pl.outlook([1, 2], [1, -1])["lean"], "unclear")
+        self.assertIsNone(pl.outlook([], [1, 2]))
+
+    def test_forward_baselines_skip_incomplete_horizons(self):
+        days = pd.bdate_range(end="2026-12-04", periods=12)
+        sessions = {}
+        for i, day in enumerate(days):
+            close = 100.0 + i
+            sessions[day.date()] = pd.DataFrame({"Open": [close] * 7, "Close": [close] * 7})
+        sessions[(days[-1] + pd.offsets.BDay(1)).date()] = sessions[days[-1].date()].iloc[:3]
+        weekly = pd.Series(range(1, 21), dtype=float)
+
+        day_baseline = pl.baseline_forward_days(sessions, 2)
+        bar_baseline = pl.baseline_forward_bars(weekly, 3)
+
+        self.assertEqual(len(day_baseline), 10)
+        self.assertEqual(len(bar_baseline), len(weekly) - 3)
